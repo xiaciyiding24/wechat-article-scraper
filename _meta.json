@@ -1,0 +1,10 @@
+{
+  "ownerId": "local",
+  "publishedAt": null,
+  "slug": "wechat-article-scraper",
+  "version": "1.4.0",
+  "name": "wechat-article-scraper",
+  "description": "微信公众号图文爬取与多平台知识库导出；稳定性与体验优化版",
+  "updatedAt": "2026-12-09",
+  "testCount": 378
+}
