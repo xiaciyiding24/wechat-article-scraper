@@ -4,9 +4,9 @@
 
 ![封面：微信公众号图文爬取与知识库导出 — WeChat Article Scraper](assets/cover.png)
 
-> **中文** | 从搜狗微信搜索发现公众号文章，或直接抓取文章链接（含搜狗 `/link?url=` 跳转），解析标题、作者、日期、正文与配图；支持日期 / 关键词过滤、相关性及显式排序、带原因的去重、离线抽取式摘要与增量爬取历史，并导出 Markdown / Text / HTML / JSON，或同步到 IMA、Dify Dataset 与 Obsidian。遇到搜狗验证页或限流时明确回报 `blocked`，不会伪装成 0 条结果。
+> **中文** · 公众号文章采集：搜狗发现 + 全文抓取，导出 Markdown / Text / HTML / JSON，支持去重、增量与 IMA / Dify / Obsidian 同步
 >
-> **English** | Discover WeChat Official Account articles through Sogou WeChat search or fetch links directly — including Sogou `/link?url=` redirects. Extract title, account, date, body and images, then filter, sort, de-duplicate with reasons, summarise offline and track scrape history. Export Markdown / Text / HTML / JSON as a ZIP or a plain Markdown folder, or sync to IMA, Dify or Obsidian. Anti-bot and rate-limited responses are reported as `blocked`, never as empty results.
+> **English** · WeChat article scraper: Sogou discovery plus full-text fetch, exports Markdown / Text / HTML / JSON, with dedupe, incremental runs and IMA / Dify / Obsidian sync
 
 **中文** · [⚡ 30 秒上手](#quickstart) · [English ↓](#english) · [下载 ZIP](https://github.com/xiaciyiding24/wechat-article-scraper/releases/latest/download/wechat-article-scraper.zip)
 
