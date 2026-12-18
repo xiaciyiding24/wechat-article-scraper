@@ -21,7 +21,7 @@ description: |
   公众号搜索、微信文章导出、微信文章下载、公众号内容、微信知识库、
   公众号批量、微信ZIP、IMA导入、Dify导入、Obsidian同步、微信全文、
   公众号爬虫、微信采集、图文采集、搜狗微信、微信文章归档。
-author: "local"
+author: "Skill of Me"
 allowed-tools: Bash, Read, Write, Edit
 examples_zh:
   - "帮我爬一下「人民日报」公众号最近7天的文章并导出 ZIP"
@@ -50,6 +50,7 @@ auto_trigger:
     - "(微信|公众号).{0,4}(备份|归档|整理|合集)"
     - "(公众号|微信).{0,4}(时间|日期|期间|最近|近).{0,4}(爬|抓|文章)"
     - "(微信|公众号).{0,4}(摘要|总结|关键词|历史|增量|去重|图片)"
+license: MIT
 ---
 
 # wechat-article-scraper v1.4.0 — 微信公众号图文爬取与知识库导出
