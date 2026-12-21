@@ -1,4 +1,4 @@
-# WorkBuddy Skill 规范对照（v1.4.0）
+# WorkBuddy Skill 规范对照（v1.5.0）
 
 > 摘自 WorkBuddy 开放文档 <https://open.workbuddy.cn/docs/skill> 的技能包要求，
 > 并与本技能的实际目录一一对应。发布前运行 `python scripts/check_workbuddy.py --strict`。
@@ -18,8 +18,8 @@
 | `description` | 多行正文 + 触发词 | 用途和触发词 |
 | `description_zh` | 简短中文介绍 | 详情页中文简介 |
 | `description_en` | Brief English Introduction | 详情页英文简介 |
-| `version` | `1.4.0` | 版本号（三段式） |
-| `author` | `"local"` | 合作方名称，与 `_meta.json.ownerId` 一致 |
+| `version` | `1.5.0` | 版本号（三段式） |
+| `author` | `"Skill of Me"` | 合作方名称（`_meta.json.ownerId` 为本地发布标识） |
 
 推荐但非必填：`allowed-tools`（逗号分隔的白名单）、`examples_zh`、`examples_en`
 （详情页「试试这样用」）。本技能三项均已提供。

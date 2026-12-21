@@ -2,6 +2,7 @@
 
 import hashlib
 import re
+import threading
 from difflib import SequenceMatcher
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -50,7 +51,12 @@ def titles_could_match(a: str, b: str, threshold: float) -> bool:
 
 
 class Deduplicator:
-    """Article deduplicator with configurable strategies."""
+    """Article deduplicator with configurable strategies.
+
+    Shared state is guarded by a re-entrant lock so one instance can be used
+    from worker threads (the scrapers themselves run dedup after the
+    concurrent fetch, in input order, to keep "first occurrence wins").
+    """
 
     def __init__(
         self,
@@ -61,6 +67,7 @@ class Deduplicator:
         self.similarity_threshold = similarity_threshold
         self.use_content_hash = use_content_hash
         self.use_title_match = use_title_match
+        self._lock = threading.RLock()
         self._seen_hashes: Set[str] = set()
         self._seen_links: Set[str] = set()
         self._seen_titles: List[str] = []
@@ -73,25 +80,27 @@ class Deduplicator:
         title = article.get("title", "").strip()
         content = article.get("content_text", "")
 
-        if link and link in self._seen_links:
-            return "link"
-        if self.use_content_hash and content:
-            if content_hash(content) in self._seen_hashes:
-                return "content_hash"
-        if self.use_title_match and title:
-            for seen_title in self._seen_titles:
-                if (titles_could_match(title, seen_title, self.similarity_threshold)
-                        and title_similarity(title, seen_title) >= self.similarity_threshold):
-                    return "title_similarity"
+        with self._lock:
+            if link and link in self._seen_links:
+                return "link"
+            if self.use_content_hash and content:
+                if content_hash(content) in self._seen_hashes:
+                    return "content_hash"
+            if self.use_title_match and title:
+                for seen_title in self._seen_titles:
+                    if (titles_could_match(title, seen_title, self.similarity_threshold)
+                            and title_similarity(title, seen_title) >= self.similarity_threshold):
+                        return "title_similarity"
         return None
 
     def is_duplicate(self, article: Dict[str, Any]) -> bool:
         """Check if article is a duplicate of something already seen."""
-        self._checked += 1
-        reason = self.duplicate_reason(article)
-        if reason:
-            self._duplicates += 1
-            return True
+        with self._lock:
+            self._checked += 1
+            reason = self.duplicate_reason(article)
+            if reason:
+                self._duplicates += 1
+                return True
         return False
 
     def mark_seen(self, article: Dict[str, Any]):
@@ -100,20 +109,22 @@ class Deduplicator:
         title = article.get("title", "").strip()
         content = article.get("content_text", "")
 
-        if link:
-            self._seen_links.add(link)
-        if content and self.use_content_hash:
-            self._seen_hashes.add(content_hash(content))
-        if title and self.use_title_match:
-            self._seen_titles.append(title)
+        with self._lock:
+            if link:
+                self._seen_links.add(link)
+            if content and self.use_content_hash:
+                self._seen_hashes.add(content_hash(content))
+            if title and self.use_title_match:
+                self._seen_titles.append(title)
 
     def deduplicate(self, articles: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """Remove duplicates from a list of articles."""
         result = []
         for article in articles:
-            if not self.is_duplicate(article):
-                self.mark_seen(article)
-                result.append(article)
+            with self._lock:
+                if not self.is_duplicate(article):
+                    self.mark_seen(article)
+                    result.append(article)
         return result
 
     def find_duplicate_groups(self, articles: List[Dict[str, Any]]) -> List[List[int]]:
@@ -121,38 +132,40 @@ class Deduplicator:
 
         Unlike deduplicate(), nothing is discarded — useful for reporting.
         """
-        groups: List[List[int]] = []
-        keys: List[Tuple[str, str]] = []
-        for idx, article in enumerate(articles):
-            link = canonicalize_url(article.get("link", ""))
-            title = article.get("title", "").strip()
-            placed = False
-            for g_idx, group in enumerate(groups):
-                for other in group:
-                    other_link, other_title = keys[other]
-                    if link and link == other_link:
-                        group.append(idx)
-                        placed = True
+        with self._lock:
+            groups: List[List[int]] = []
+            keys: List[Tuple[str, str]] = []
+            for idx, article in enumerate(articles):
+                link = canonicalize_url(article.get("link", ""))
+                title = article.get("title", "").strip()
+                placed = False
+                for g_idx, group in enumerate(groups):
+                    for other in group:
+                        other_link, other_title = keys[other]
+                        if link and link == other_link:
+                            group.append(idx)
+                            placed = True
+                            break
+                        if title and other_title and titles_could_match(
+                                title, other_title, self.similarity_threshold) and \
+                                title_similarity(title, other_title) >= self.similarity_threshold:
+                            group.append(idx)
+                            placed = True
+                            break
+                    if placed:
                         break
-                    if title and other_title and titles_could_match(
-                            title, other_title, self.similarity_threshold) and \
-                            title_similarity(title, other_title) >= self.similarity_threshold:
-                        group.append(idx)
-                        placed = True
-                        break
-                if placed:
-                    break
-            if not placed:
-                groups.append([idx])
-            keys.append((link, title))
-        return [g for g in groups if len(g) > 1]
+                if not placed:
+                    groups.append([idx])
+                keys.append((link, title))
+            return [g for g in groups if len(g) > 1]
 
     @property
     def stats(self) -> Dict[str, int]:
-        return {
-            "seen_links": len(self._seen_links),
-            "seen_hashes": len(self._seen_hashes),
-            "seen_titles": len(self._seen_titles),
-            "checked": self._checked,
-            "duplicates": self._duplicates,
-        }
+        with self._lock:
+            return {
+                "seen_links": len(self._seen_links),
+                "seen_hashes": len(self._seen_hashes),
+                "seen_titles": len(self._seen_titles),
+                "checked": self._checked,
+                "duplicates": self._duplicates,
+            }

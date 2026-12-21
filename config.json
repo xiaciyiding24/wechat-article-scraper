@@ -1,6 +1,6 @@
 {
   "name": "wechat-article-scraper",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "微信公众号图文爬取 Skill 配置",
 
   "sogou": {
@@ -10,7 +10,8 @@
     "timeout": 15,
     "proxy": null,
     "raise_on_block": false,
-    "note": "搜狗微信搜索的请求间隔（秒），过快会被验证码拦截；raise_on_block=true 时命中验证页直接抛错"
+    "max_workers": 2,
+    "note": "搜狗微信搜索的请求间隔（秒），过快会被验证码拦截；raise_on_block=true 时命中验证页直接抛错；max_workers 是并发翻页的线程数（请求起始间隔仍由 rate_limit_* 控制，1=顺序翻页）"
   },
 
   "net": {
@@ -30,7 +31,14 @@
     "cache_max_age_days": null,
     "cache_max_entries": 500,
     "max_auto_fetch": 20,
-    "note": "文章全文获取的请求间隔；cache_max_age_days 留空表示缓存永不过期；cache_max_entries 超出后自动清理最旧缓存（0=不限）；max_auto_fetch 是搜索后自动取全文的篇数上限（0=不限）"
+    "max_workers": 4,
+    "abort_after_blocked": 3,
+    "note": "文章全文获取的请求间隔；max_workers 是并发抓取线程数（每次请求仍按 rate_limit_* 排队，1=顺序抓取）；abort_after_blocked 是连续命中验证页多少次后熔断剩余任务（0=不熔断）；cache_max_age_days 留空表示缓存永不过期；cache_max_entries 超出后自动清理最旧缓存（0=不限）；max_auto_fetch 是搜索后自动取全文的篇数上限（0=不限）"
+  },
+
+  "image": {
+    "max_workers": 4,
+    "note": "文章配图并发下载线程数（1=顺序下载）"
   },
 
   "ima": {

@@ -2,19 +2,22 @@
 name: wechat-article-scraper
 display_name: 微信公众号图文爬取与知识库导出
 display_name_en: WeChat Article Scraper
-description_zh: 微信公众号图文内容爬取与多平台知识库导出工具 v1.4.0：搜狗微信搜索发现文章 + URL直接抓取全文（含搜狗 /link 跳转链接）、按公众号名称/关键词/时间范围组合检索、文章全文解析（标题/作者/日期/摘要/正文/图片）、Markdown/Text/HTML/JSON四种格式、ZIP打包导出、纯文本Markdown目录导出、IMA知识库/Dify Dataset/Obsidian Vault三大知识库一键同步（凭证走环境变量）、智能去重（规范链接+内容哈希+标题相似度并给出重复原因）、日期范围过滤+关键词过滤+相关性排序+结果排序（日期/标题/字数/公众号/相关度）、离线抽取式摘要与关键词统计、爬取历史记账支持增量采集、图片本地化（导出自动去重）、请求限速+瞬时故障自动重试（遵守Retry-After）+缓存TTL+缓存条数上限+反爬验证页与429限流识别+导出目录越界防护。
-description_en: "WeChat Official Account article scraping and multi-platform knowledge base export v1.4.0: Sogou WeChat search discovery + direct URL full-text fetch (including Sogou /link redirects), search by account name / keyword / date range, article parsing (title/author/date/summary/body/images), Markdown/Text/HTML/JSON formats, ZIP packaging plus text-only Markdown folder export, IMA/Dify/Obsidian sync (credentials from environment variables), intelligent dedup (canonical link + content hash + title similarity with reasons), date/keyword filtering + relevance and explicit result sorting, offline extractive summarization and keyword extraction, scrape-history journal for incremental crawling, local image download without duplicate export, rate limiting + transient retry honoring Retry-After + cache TTL and entry-count pruning + anti-bot and HTTP 429 detection + export path containment."
-version: 1.4.0
+description_zh: 微信公众号图文内容爬取与多平台知识库导出工具 v1.5.0：多线程并发爬取（全文抓取/搜狗翻页/图片下载有界线程池、线程安全限速、同 URL 单飞、连续限流熔断、结果保序与异常隔离）+ 搜狗微信搜索发现文章 + URL直接抓取全文（含搜狗 /link 跳转链接）、按公众号名称/关键词/时间范围组合检索、文章全文解析（标题/作者/日期/摘要/正文/图片）、Markdown/Text/HTML/JSON四种格式、ZIP打包导出、纯文本Markdown目录导出、IMA知识库/Dify Dataset/Obsidian Vault三大知识库一键同步（凭证走环境变量）、智能去重（规范链接+内容哈希+标题相似度并给出重复原因）、日期范围过滤+关键词过滤+相关性排序+结果排序（日期/标题/字数/公众号/相关度）、离线抽取式摘要与关键词统计、爬取历史记账支持增量采集、图片本地化（导出自动去重）、请求限速+瞬时故障自动重试（遵守Retry-After）+缓存TTL+缓存条数上限+缓存原子写+反爬验证页与429限流识别+导出目录越界防护。
+description_en: "WeChat Official Account article scraping and multi-platform knowledge base export v1.5.0: multi-threaded concurrent crawling (bounded pools for full-text fetch, Sogou pages and image downloads, thread-safe rate limiter, single-flight URLs, captcha circuit breaker, ordered results and isolated failures) + Sogou WeChat search discovery + direct URL full-text fetch (including Sogou /link redirects), search by account name / keyword / date range, article parsing (title/author/date/summary/body/images), Markdown/Text/HTML/JSON formats, ZIP packaging plus text-only Markdown folder export, IMA/Dify/Obsidian sync (credentials from environment variables), intelligent dedup (canonical link + content hash + title similarity with reasons), date/keyword filtering + relevance and explicit result sorting, offline extractive summarization and keyword extraction, scrape-history journal for incremental crawling, local image download without duplicate export, thread-safe rate limiting + transient retry honoring Retry-After + atomic cache with TTL and entry-count pruning + anti-bot and HTTP 429 detection + export path containment."
+version: 1.5.0
 description: |
-  微信公众号图文内容爬取与多平台知识库导出 Skill v1.4.0。
+  微信公众号图文内容爬取与多平台知识库导出 Skill v1.5.0。
   三大爬取模式：搜狗搜索发现 + URL直接抓取 + 批量一体化。
+  多线程并发：全文抓取默认 4 线程、搜狗翻页默认 2 线程、图片下载默认 4 线程；
+  线程安全限速（并发下仍按槽位排队）+ 每线程独立 Session + 同 URL 单飞 +
+  连续验证页熔断 + 结果保序与单条异常隔离。
   四种输出格式：Markdown / Text / HTML / JSON（另有纯文本 Markdown 目录）。
   三大知识库：IMA / Dify / Obsidian 一键同步（API Key 优先读环境变量）。
   智能去重：规范链接 + 内容哈希 + 标题相似度（返回重复原因）。
   过滤排序：日期范围 + 关键词 + 相关性，另可显式按日期/标题/字数/公众号排序。
   离线分析：抽取式摘要 + 高频关键词 + 爬取历史增量记账。
   网络层：限速 + 仅对 429/5xx/超时重试（遵守 Retry-After）+ 缓存 TTL +
-  缓存条数上限 + 验证页与限流状态显式回报。
+  缓存条数上限 + 缓存原子写 + 验证页与限流状态显式回报。
   产物默认写入系统临时目录，导出子目录不得越出 vault/输出根，技能包内不留二进制文件。
 
   触发词：微信公众号、公众号文章、微信图文、爬取公众号、微信爬取、
@@ -53,9 +56,9 @@ auto_trigger:
 license: MIT
 ---
 
-# wechat-article-scraper v1.4.0 — 微信公众号图文爬取与知识库导出
+# wechat-article-scraper v1.5.0 — 微信公众号图文爬取与知识库导出
 
-> **搜狗搜索 + URL直接抓取 + 批量一体化** | **4种格式 + 纯文本目录导出** | **IMA/Dify/Obsidian 三大知识库** | **智能去重 + 过滤排序 + 离线摘要** | **限速 + 瞬时重试 + 限流可见** | **MCP Server 21 工具**
+> **搜狗搜索 + URL直接抓取 + 批量一体化** | **多线程并发 + 线程安全限速 + 熔断** | **4种格式 + 纯文本目录导出** | **IMA/Dify/Obsidian 三大知识库** | **智能去重 + 过滤排序 + 离线摘要** | **MCP Server 21 工具**
 
 ## ⚡ 一键上手
 
@@ -81,17 +84,20 @@ wechat-article-scraper/
 ├── pytest.ini            # 测试配置（不生成 .pytest_cache）
 ├── run_tests.py          # 测试入口（禁用 .pyc 写入）
 ├── core/                 # 核心模块
-│   ├── utils.py          # 日期/URL规范化/限速/重试退避/凭证/目录/反爬识别
+│   ├── utils.py          # 日期/URL规范化/线程安全限速/重试退避/凭证/目录/反爬识别
+│   ├── concurrency.py    # 🆕v1.5 有界线程池 map_concurrent、异常隔离、停止事件、降级
 │   ├── article_parser.py # 文章HTML解析（标题/作者/日期/摘要/正文/图片）
 │   ├── filters.py        # 日期+关键词过滤+相关性排序+链接去重
-│   ├── dedup.py          # 智能去重（规范链接+哈希+相似度，带原因）
+│   ├── dedup.py          # 智能去重（规范链接+哈希+相似度，带原因，计数加锁）
 │   ├── state_store.py    # 爬取历史记账（增量爬取依据，原子写入）
 │   ├── summarizer.py     # 离线抽取式摘要+关键词+批量统计
-│   └── image_downloader.py # 文章图片本地化 + Markdown 链接改写
+│   └── image_downloader.py # 文章图片本地化（并发下载）+ Markdown 链接改写
 ├── scrapers/             # 爬取器
-│   ├── sogou_search.py   # 搜狗微信搜索（文章/公众号发现、验证页识别）
-│   ├── article_fetcher.py# 文章全文获取（URL→内容、缓存TTL、重试、计数器）
+│   ├── sogou_search.py   # 搜狗微信搜索（并发翻页、验证页识别、线程局部会话）
+│   ├── article_fetcher.py# 文章全文获取（并发抓取、单飞、缓存原子写、熔断、重试）
 │   └── direct_url.py     # URL直接抓取（单个/批量/文本提取）
+├── docs/                 # 🆕v1.5 说明文档
+│   └── concurrency.md    # 中英双语并发爬取说明（功能/用法/注意事项）
 ├── exporters/            # 导出器
 │   ├── zip_exporter.py   # ZIP 多格式打包（写入临时目录，正文先转义再生成 HTML）
 │   ├── markdown_exporter.py # 纯文本 Markdown 目录 + index.csv + 摘要
@@ -112,7 +118,8 @@ wechat-article-scraper/
 │   ├── test_v110_features.py # v1.1 特性与缺陷回归
 │   ├── test_v120_hardening.py # v1.2 重试/转义/路径/凭证回归与文档对账闸
 │   ├── test_v130_workbuddy.py # v1.3 WorkBuddy 规范合规回归
-│   ├── test_v140_features.py # 🆕v1.4 批量超限/搜狗跳转/图片去重/排序/缓存/协议回归
+│   ├── test_v140_features.py # v1.4 批量超限/搜狗跳转/图片去重/排序/缓存/协议回归
+│   ├── test_v150_concurrency.py # 🆕v1.5 并发：限速/保序/异常隔离/单飞/熔断/缓存原子写
 │   └── test_mcp_stdio.py # 真实子进程跑 MCP stdio 协议
 └── data/                 # 运行期缓存与历史（可用环境变量改到别处）
 ```
@@ -142,27 +149,27 @@ python clean.py --check                      # 交付卫生二次确认
 
 | # | 工具名 | 功能 | 关键参数 |
 |---|--------|------|----------|
-| 1 | `search_wechat_articles` | 搜狗搜索微信文章 | account_name, keyword, start_date, end_date, days, keywords, max_articles, fetch_limit, sort_by |
-| 2 | `fetch_wechat_article` | URL获取全文（含搜狗 /link 跳转） | urls（字符串/数组/混合文本） |
+| 1 | `search_wechat_articles` | 搜狗搜索微信文章 | account_name, keyword, start_date, end_date, days, keywords, max_articles, fetch_limit, sort_by, concurrency |
+| 2 | `fetch_wechat_article` | URL获取全文（含搜狗 /link 跳转） | urls（字符串/数组/混合文本）, concurrency |
 | 3 | `export_articles_zip` | ZIP多格式打包 | articles, output_dir, formats |
 | 4 | `export_to_ima` | 导出到IMA知识库 | articles, kb_id |
 | 5 | `export_to_dify` | 导出到Dify Dataset | articles, dataset_id |
 | 6 | `export_to_obsidian` | 导出到Obsidian Vault | articles, vault_path, folder, group_by_account |
 | 7 | `filter_articles` | 过滤+排序+去重 | articles, start_date, end_date, days, keep_undated, keywords, rank, dedup, sort_by, limit |
-| 8 | `batch_scrape` | 一体化批量爬取 | account_name, keyword, days, export_format, incremental, with_digest |
+| 8 | `batch_scrape` | 一体化批量爬取 | account_name, keyword, days, export_format, incremental, with_digest, concurrency |
 | 9 | `search_wechat_accounts` | 查找公众号账号 | account_name, max_pages |
 | 10 | `parse_wechat_html` | 离线解析文章HTML | html / file_path, url |
 | 11 | `extract_wechat_urls` | 从文本提取微信链接 | text, only_wechat |
-| 12 | `scrape_from_file` | 从链接文件批量抓取 | file_path |
+| 12 | `scrape_from_file` | 从链接文件批量抓取 | file_path, concurrency |
 | 13 | `deduplicate_articles` | 去重并给出原因 | articles, similarity_threshold, use_content_hash |
 | 14 | `summarize_articles` | 离线摘要+关键词+统计 | articles, top_keywords, max_sentences, output_md |
-| 15 | `download_article_images` | 文章图片本地化 | articles, output_dir, max_images, max_articles |
+| 15 | `download_article_images` | 文章图片本地化（并发） | articles, output_dir, max_images, max_articles, concurrency |
 | 16 | `export_articles_markdown` | 纯文本Markdown目录导出 | articles, folder, group_by_account |
 | 17 | `get_cache_status` | 缓存与历史状态 | — |
 | 18 | `clear_article_cache` | 清理缓存/历史 | also_history |
 | 19 | `get_scrape_history` | 查询爬取历史 | account, limit |
 | 20 | `filter_new_articles` | 只保留未见过的文章 | articles, record |
-| 21 | `get_skill_stats` | 环境自检（依赖/stdio 编码/目录/网络与凭证状态） | — |
+| 21 | `get_skill_stats` | 环境自检（依赖/stdio 编码/目录/网络/并发/凭证状态） | — |
 
 ## 🚦 使用模式
 
@@ -256,7 +263,8 @@ export WECHAT_SCRAPER_DIFY_API_KEY=your-dify-key
 
 1. **限速与重试**：默认搜狗搜索间隔 3-8 秒、文章获取间隔 2-5 秒；`config.net` 管重试
    （默认 3 次、退避按 2 的幂、遵守服务端 `Retry-After`、单次最多等 60 秒）。
-   只对 429/5xx/超时/连接错误重试；404 与签名错误是永久失败，重试它们只会更快撞上验证码
+   只对 429/5xx/超时/连接错误重试；404 与签名错误是永久失败，重试它们只会更快撞上验证码。
+   重试（含退避后的重试）同样重新排限速槽位；限速器线程安全，并发下仍按槽位排队
 2. **反爬与限流可见**：搜狗返回验证/限流页、或重试后仍持续 403/429 时不再静默显示
    "0 条结果"，工具会回 `blocked: true` + 提示降速或配代理，并重试计数一并回报；
    `config.sogou.raise_on_block` 可改为直接抛错
@@ -296,6 +304,17 @@ export WECHAT_SCRAPER_DIFY_API_KEY=your-dify-key
 14. **排序**：`filter_articles` 与 `search_wechat_articles` 支持 `sort_by`：
     `date_desc` / `date_asc` / `title` / `words` / `account` / `relevance`；
     留空保持搜狗相关度或输入顺序
+15. **多线程并发（v1.5）**：`config.json` 的 `sogou.max_workers`（默认 2，翻页）、
+    `fetch.max_workers`（默认 4，取全文）、`image.max_workers`（默认 4，图片）控制线程数；
+    `search_wechat_articles` / `fetch_wechat_article` / `scrape_from_file` / `batch_scrape` /
+    `download_article_images` 支持单次 `concurrency` 参数（`1` = 顺序，便于排障）。
+    并发只重叠“限速等待 + 网络延迟”，**不提高请求速率**；遇到 `blocked: true` 应降并发/降速/配代理
+16. **并发异常处理**：单条 URL 失败只生成带 `error` 的结果、不取消同批任务，结果保持输入顺序；
+    同一 URL 并发请求只抓一次（单飞，后到者计 `cache_hits`）；连续命中验证/限流页达到
+    `fetch.abort_after_blocked`（默认 3，`0` = 关闭）后熔断剩余任务并回 `aborted: ...`；
+    工作线程各自持有 Session 克隆并共享 Cookie Jar；缓存原子写、命中不等限速、清理按次数节流；
+    线程池不可用时自动回退顺序执行。并发是线程级的，勿让多个进程同时写同一个 `data/` 目录。
+    详见 `docs/concurrency.md`（中英双语）
 
 ## 📦 安装
 
@@ -308,7 +327,7 @@ python mcp_server.py          # 启动 MCP stdio Server（21 工具）
 ## 🧪 测试
 
 ```bash
-python run_tests.py           # 378 项
+python run_tests.py           # 438 项
 pytest tests/ -v              # 直接跑也可以
 ```
 测试通过 `tests/conftest.py` 把缓存/历史/导出目录重定向到临时目录，产物不落技能包。
@@ -320,6 +339,24 @@ pytest tests/ -v              # 直接跑也可以
 
 ## 📋 变更记录
 
+- **v1.5.0**（多线程并发爬取，工具数仍为 21）：
+  ① **有界线程池并发**：`ArticleFetcher` 的 `fetch_articles` / `enrich_articles` 默认 4 线程、
+  `SogouWeChatSearcher` 翻页默认 2 线程（分块并发，保持“遇空页即停”）、`ImageDownloader`
+  默认 4 线程；结果严格按输入顺序返回，单条异常只影响该条；线程数钳制在 `[1, min(任务数, 32)]`，
+  线程池不可用时回退顺序执行（`core/concurrency.py`）。
+  ② **线程安全限速**：`RateLimiter` 改为锁内预留时间槽 + 锁外睡眠 + 单调时钟，并发下请求起始
+  间隔仍服从 `rate_limit_*`；重试同样重新排槽位；`wait(stop_event=...)` 可被熔断立即唤醒。
+  ③ **纠正性能瓶颈**：去掉搜狗翻页之间与限速器重复的 `sleep(2~5s)`；缓存命中不再先等限速器；
+  批量抓取先按规范链接去重再请求；`enrich_articles` 对共享规范链接只抓一次；缓存清理从
+  “每篇扫描目录”改为按保存次数节流；每线程独立 `requests.Session`（共享 Cookie Jar）。
+  ④ **并发异常处理**：同一 URL 单飞（后到者等待并拿深拷贝，计 `cache_hits`）；连续命中验证/
+  限流页达到 `fetch.abort_after_blocked`（默认 3，`0`=关闭）后熔断，未开始任务回 `aborted: ...`；
+  统计计数加锁；缓存原子写（Windows 读占用短暂重试）、读取返回副本；去重器加锁。
+  ⑤ **MCP 与配置**：新增 `sogou.max_workers` / `fetch.max_workers` / `fetch.abort_after_blocked` /
+  `image.max_workers`；5 个 MCP 入口新增 `concurrency` 参数（兼容旧 fetcher 签名）；
+  `get_skill_stats` 新增 `concurrency` 段。
+  ⑥ 新增 `tests/test_v150_concurrency.py` 60 项回归，测试 378→438；新增中英双语
+  `docs/concurrency.md`；版本链与文档同步。
 - **v1.4.0**（稳定性与体验优化，工具数仍为 21）：
   ① **批量爬取不再吞文章**：`batch_scrape` 的 `max_articles` 此前会丢弃超出的搜索结果，
   现在只限制取全文的篇数，其余保留标题+摘要并在结果里回 `fetch_capped`，与

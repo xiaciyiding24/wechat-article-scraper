@@ -21,6 +21,12 @@ from .utils import (
     RateLimiter,
     get_logger,
 )
+from .concurrency import (
+    AbortedError,
+    TaskResult,
+    map_concurrent,
+    resolve_workers,
+)
 from .article_parser import parse_article_html, extract_article_meta_from_html
 from .filters import (
     filter_by_date, filter_by_keywords, rank_by_relevance, deduplicate,
@@ -53,6 +59,10 @@ __all__ = [
     "resolve_state_dir",
     "RateLimiter",
     "get_logger",
+    "AbortedError",
+    "TaskResult",
+    "map_concurrent",
+    "resolve_workers",
     "parse_article_html",
     "extract_article_meta_from_html",
     "filter_by_date",

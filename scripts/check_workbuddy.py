@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""WorkBuddy 技能包合规自检（v1.4.0，零依赖）。
+"""WorkBuddy 技能包合规自检（v1.5.0，零依赖）。
 
 对照 https://open.workbuddy.cn/docs/skill 的要求检查：
 - SKILL.md 根目录与 frontmatter 8 个必填字段

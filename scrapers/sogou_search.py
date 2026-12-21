@@ -6,8 +6,8 @@ WeChat Official Account articles with Tencent's cooperation.
 
 import html as html_module
 import re
-import time
 import random
+import threading
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote, urlencode
@@ -24,6 +24,7 @@ from core.utils import (
     RateLimiter, get_logger, USER_AGENTS, sanitize_filename,
     parse_relative_date, detect_blocked, BLOCK_MARKERS, fetch_with_retry,
 )
+from core.concurrency import map_concurrent, resolve_workers
 
 logger = get_logger("sogou-search")
 
@@ -48,7 +49,15 @@ class SogouBlocked(RuntimeError):
 
 
 class SogouWeChatSearcher:
-    """Search for WeChat articles via Sogou WeChat search."""
+    """Search for WeChat articles via Sogou WeChat search.
+
+    Pages are fetched in small concurrent chunks (``max_workers``, default 2)
+    while the shared :class:`RateLimiter` still spaces request starts by the
+    configured interval, so the request rate to Sogou is unchanged and only
+    network latency overlaps.  Each worker thread owns a
+    ``requests.Session`` that shares the primary session's cookie jar; Sogou
+    ties ``/link?url=`` redirects to the cookies set by the search page.
+    """
 
     BASE_URL = "https://weixin.sogou.com"
     SEARCH_URL = f"{BASE_URL}/weixin"
@@ -67,6 +76,7 @@ class SogouWeChatSearcher:
         retry_backoff: float = 2.0,
         retry_max_wait: float = 60.0,
         retry_jitter: float = 0.5,
+        max_workers: int = 2,
     ):
         if not HAS_REQUESTS:
             raise ImportError("需要安装 requests: pip install requests")
@@ -80,23 +90,100 @@ class SogouWeChatSearcher:
         self.retry_backoff = retry_backoff
         self.retry_max_wait = retry_max_wait
         self.retry_jitter = retry_jitter
-        self.blocked_pages = 0
-        self.retries = 0
-        self.session = requests.Session()
+        self.max_workers = max(1, int(max_workers or 1))
+        self._lock = threading.Lock()
+        self._blocked_pages = 0
+        self._retries = 0
+        self._local = threading.local()
+        self._own_session = None
+        self.session = None
         self._setup_session()
 
-    def _get(self, url: str, **kwargs) -> "requests.Response":
+    # -- counters (locked: worker threads update them concurrently) --
+
+    @property
+    def blocked_pages(self) -> int:
+        with self._lock:
+            return self._blocked_pages
+
+    @blocked_pages.setter
+    def blocked_pages(self, value: int) -> None:
+        with self._lock:
+            self._blocked_pages = max(0, int(value or 0))
+
+    @property
+    def retries(self) -> int:
+        with self._lock:
+            return self._retries
+
+    @retries.setter
+    def retries(self, value: int) -> None:
+        with self._lock:
+            self._retries = max(0, int(value or 0))
+
+    def _add_blocked(self) -> None:
+        with self._lock:
+            self._blocked_pages += 1
+
+    def _add_retries(self, count: int) -> None:
+        if count > 0:
+            with self._lock:
+                self._retries += count
+
+    # -- sessions --
+
+    def _build_session(self) -> "requests.Session":
+        sess = requests.Session()
+        sess.headers.update({
+            "User-Agent": random.choice(USER_AGENTS),
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+            "Accept-Encoding": "gzip, deflate",
+            "Connection": "keep-alive",
+            "Referer": self.BASE_URL,
+        })
+        if self.proxy:
+            sess.proxies = {"http": self.proxy, "https": self.proxy}
+        return sess
+
+    def _setup_session(self):
+        """Initialize the primary session (and the cookie jar workers share)."""
+        self._own_session = self._build_session()
+        self.session = self._own_session
+
+    def _get_session(self) -> "requests.Session":
+        """Session for the current thread.
+
+        An externally injected session (tests, custom callers) is used as-is.
+        Otherwise each thread gets its own ``requests.Session`` sharing the
+        primary session's cookie jar, because ``requests.Session`` is not
+        thread-safe and Sogou requires the search cookies on ``/link`` hops.
+        """
+        if self.session is not self._own_session:
+            return self.session
+        local = getattr(self._local, "session", None)
+        if local is None:
+            local = self._build_session()
+            local.cookies = self._own_session.cookies
+            self._local.session = local
+        return local
+
+    def _get(self, url: str, stop_event: Optional[threading.Event] = None,
+             **kwargs) -> "requests.Response":
         """GET the results page, retrying only transient failures.
 
         Sogou answers 429/5xx under load; a second attempt after a backoff
         usually lands, while retrying a 404 would just waste the rate-limit
-        budget that keeps the captcha wall away.
+        budget that keeps the captcha wall away. Every attempt (retries
+        included) passes through the shared limiter.
         """
         attempts = [0]
+        sess = self._get_session()
 
         def send():
             attempts[0] += 1
-            return self.session.get(url, timeout=self.timeout, **kwargs)
+            self.limiter.wait(stop_event=stop_event)
+            return sess.get(url, timeout=self.timeout, **kwargs)
 
         try:
             response, _ = fetch_with_retry(
@@ -106,28 +193,19 @@ class SogouWeChatSearcher:
                 max_wait=self.retry_max_wait,
                 jitter=self.retry_jitter,
                 logger=logger,
+                stop_event=stop_event,
             )
         finally:
             # Counted in `finally`: an all-attempts-failed request is exactly
             # the case the counter has to report.
-            self.retries += max(0, attempts[0] - 1)
+            self._add_retries(max(0, attempts[0] - 1))
         return response
 
-    def _setup_session(self):
-        """Initialize session with headers."""
-        self.session.headers.update({
-            "User-Agent": random.choice(USER_AGENTS),
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
-            "Accept-Encoding": "gzip, deflate",
-            "Connection": "keep-alive",
-            "Referer": self.BASE_URL,
-        })
-        if self.proxy:
-            self.session.proxies = {"http": self.proxy, "https": self.proxy}
-
-    def _rotate_ua(self):
-        self.session.headers["User-Agent"] = random.choice(USER_AGENTS)
+    def _rotate_ua(self, session=None):
+        sess = session if session is not None else self._get_session()
+        headers = getattr(sess, "headers", None)
+        if headers is not None:
+            headers["User-Agent"] = random.choice(USER_AGENTS)
 
     def search_articles(
         self,
@@ -145,8 +223,8 @@ class SogouWeChatSearcher:
         Returns:
             List of article/account dicts with at least: title, link, account, snippet.
         """
-        self.limiter.wait()
-        self._rotate_ua()
+        sess = self._get_session()
+        self._rotate_ua(sess)
 
         search_type = "2" if article_type == "article" else "1"
         params = {
@@ -162,7 +240,7 @@ class SogouWeChatSearcher:
             # Throttling arrives as a status code, not a verification page.
             # Reporting it as "blocked" keeps it from looking like zero results.
             if resp.status_code in (403, 429):
-                self.blocked_pages += 1
+                self._add_blocked()
                 message = (
                     f"搜狗限流 (HTTP {resp.status_code}, page={page})，"
                     f"重试 {self.retry_max_attempts} 次后仍被拒"
@@ -175,7 +253,7 @@ class SogouWeChatSearcher:
             resp.encoding = "utf-8"
             html = resp.text
             if detect_blocked(html):
-                self.blocked_pages += 1
+                self._add_blocked()
                 message = f"搜狗返回验证/限流页 (page={page})，请降低频率或配置代理"
                 logger.warning(message)
                 if self.raise_on_block:
@@ -192,6 +270,46 @@ class SogouWeChatSearcher:
     def blocked(self) -> bool:
         """True if any page in this session hit Sogou's anti-bot wall."""
         return self.blocked_pages > 0
+
+    def _iter_pages(self, query: str, pages: int, article_type: str):
+        """Yield ``(page, results)`` in page order, fetching pages concurrently.
+
+        Pages are fetched in chunks of ``max_workers`` so latency overlaps
+        while the stop condition stays identical to the old sequential loop:
+        the first empty page (or block) ends the walk and later pages in the
+        same chunk are discarded.  The old extra ``time.sleep(2..5)`` between
+        pages is gone — the rate limiter already spaces request starts, so it
+        only doubled the wait per page.
+        """
+        workers = resolve_workers(self.max_workers, pages)
+        if workers <= 1:
+            for page in range(1, pages + 1):
+                results = self.search_articles(query, page=page, article_type=article_type)
+                yield page, results
+                if not results:
+                    return
+            return
+
+        for start in range(1, pages + 1, workers):
+            chunk = list(range(start, min(start + workers, pages + 1)))
+            outcomes = map_concurrent(
+                lambda page: self.search_articles(
+                    query, page=page, article_type=article_type
+                ),
+                chunk,
+                max_workers=workers,
+            )
+            for page, outcome in zip(chunk, outcomes):
+                if outcome.error is not None:
+                    if isinstance(outcome.error, SogouBlocked):
+                        raise outcome.error
+                    logger.warning(f"第 {page} 页搜索异常: {outcome.error}")
+                    results: List[Dict[str, Any]] = []
+                else:
+                    results = outcome.value or []
+                yield page, results
+                if not results:
+                    return
 
     def search_account_articles(
         self,
@@ -212,14 +330,13 @@ class SogouWeChatSearcher:
                 a page with no account match falls back to all its results.
         """
         pages = max_pages or self.max_pages
-        all_articles = []
+        all_articles: List[Dict[str, Any]] = []
 
         query = f"{account_name}"
         if keyword:
             query = f"{keyword} {account_name}"
 
-        for page in range(1, pages + 1):
-            results = self.search_articles(query, page=page, article_type="article")
+        for page, results in self._iter_pages(query, pages, "article"):
             if not results:
                 break
 
@@ -234,9 +351,6 @@ class SogouWeChatSearcher:
                 all_articles.extend(results)
             logger.info(f"第 {page} 页: 获取 {len(results)} 条, 匹配 {len(filtered)} 条")
 
-            if page < pages:
-                time.sleep(random.uniform(2, 5))
-
         return all_articles
 
     def search_accounts(
@@ -247,13 +361,11 @@ class SogouWeChatSearcher:
         """Search for Official Account profiles (name, wechat_id, profile link)."""
         pages = max_pages or self.max_pages
         accounts: List[Dict[str, Any]] = []
-        for page in range(1, pages + 1):
-            results = self.search_articles(account_name, page=page, article_type="account")
+        for page, results in self._iter_pages(account_name, pages, "account"):
             if not results:
                 break
             accounts.extend(results)
-            if page < pages:
-                time.sleep(random.uniform(2, 5))
+            logger.info(f"第 {page} 页: 获取 {len(results)} 个公众号")
         return accounts
 
     def search_by_keyword(
@@ -270,10 +382,9 @@ class SogouWeChatSearcher:
             account_filter: Optional account name to filter results.
         """
         pages = max_pages or self.max_pages
-        all_articles = []
+        all_articles: List[Dict[str, Any]] = []
 
-        for page in range(1, pages + 1):
-            results = self.search_articles(keyword, page=page)
+        for page, results in self._iter_pages(keyword, pages, "article"):
             if not results:
                 break
 
@@ -285,9 +396,6 @@ class SogouWeChatSearcher:
 
             all_articles.extend(results)
             logger.info(f"第 {page} 页: 获取 {len(results)} 条")
-
-            if page < pages:
-                time.sleep(random.uniform(2, 5))
 
         return all_articles
 

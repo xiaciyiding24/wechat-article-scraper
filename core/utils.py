@@ -6,11 +6,14 @@ import os
 import random
 import re
 import tempfile
+import threading
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse, parse_qs, unquote, urlunparse, urlencode
+
+from .concurrency import AbortedError, sleep_or_stop
 
 
 # ---------------------------------------------------------------------------
@@ -544,10 +547,51 @@ def resolve_state_dir(config: Optional[Dict[str, Any]] = None) -> Path:
 
 
 
+_SAVE_LOCK = threading.Lock()
+
+
+def _replace_with_retry(tmp: str, path: Path, attempts: int = 20,
+                        delay: float = 0.01) -> None:
+    """``os.replace`` that tolerates a Windows reader holding the target open.
+
+    On Windows replacing a file another thread is currently reading raises
+    ``PermissionError``; a short retry lets the reader finish instead of
+    failing the cache write.
+    """
+    for attempt in range(1, attempts + 1):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if attempt == attempts:
+                raise
+            time.sleep(delay)
+
+
 def save_json(data: Any, path: Path, indent: int = 2) -> Path:
+    """Write JSON atomically (temp file in the same dir, then os.replace).
+
+    Cache entries are read by worker threads while another thread writes the
+    same key; a direct write exposes a half-written file, and on Windows it
+    can fail outright with a sharing violation. Atomic replace makes readers
+    see either the old complete file or the new complete file.
+    """
+    path = Path(path)
     ensure_dir(path.parent)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=indent, default=str)
+    with _SAVE_LOCK:
+        fd, tmp = tempfile.mkstemp(
+            dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp"
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=indent, default=str)
+            _replace_with_retry(tmp, path)
+        finally:
+            if os.path.exists(tmp):
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
     return path
 
 
@@ -569,19 +613,45 @@ def file_size_str(size_bytes: int) -> str:
 # ---------------------------------------------------------------------------
 
 class RateLimiter:
-    """Simple rate limiter with per-request delay."""
+    """Thread-safe request spacer.
+
+    Every ``wait()`` reserves the next send slot under a lock and sleeps until
+    that slot, so N worker threads never slip through the window together (the
+    old read-then-write version let every thread pass at once and stampede the
+    target). Slots are spaced by a random interval in ``[min_delay, max_delay]``;
+    the first caller returns immediately. ``time.monotonic()`` is used so a
+    wall-clock adjustment cannot stall or unblock requests.
+    """
 
     def __init__(self, min_delay: float = 2.0, max_delay: float = 5.0):
-        self.min_delay = min_delay
-        self.max_delay = max_delay
-        self._last_request = 0.0
+        self.min_delay = max(0.0, float(min_delay or 0.0))
+        upper = self.min_delay if max_delay is None else float(max_delay)
+        self.max_delay = max(self.min_delay, upper)
+        self._lock = threading.Lock()
+        self._next_slot = 0.0
 
-    def wait(self):
-        elapsed = time.time() - self._last_request
-        delay = random.uniform(self.min_delay, self.max_delay)
-        if elapsed < delay:
-            time.sleep(delay - elapsed)
-        self._last_request = time.time()
+    def _sample_delay(self) -> float:
+        if self.max_delay <= self.min_delay:
+            return self.min_delay
+        return random.uniform(self.min_delay, self.max_delay)
+
+    def reserve(self) -> float:
+        """Reserve the next send slot; returns how long the caller must wait."""
+        with self._lock:
+            now = time.monotonic()
+            slot = max(now, self._next_slot)
+            self._next_slot = slot + self._sample_delay()
+            return max(0.0, slot - now)
+
+    def wait(self, stop_event: Optional[threading.Event] = None) -> None:
+        """Block until this caller's reserved slot arrives.
+
+        Passing a ``stop_event`` makes the wait interruptible: a circuit
+        breaker that fires during the sleep returns control immediately.
+        """
+        delay = self.reserve()
+        if delay > 0:
+            sleep_or_stop(delay, stop_event)
 
 
 # Throttling and upstream hiccups are worth asking about again. Every other
@@ -630,16 +700,30 @@ def fetch_with_retry(
     jitter: float = 0.5,
     sleeper=time.sleep,
     logger=None,
+    stop_event: Optional[threading.Event] = None,
 ) -> Tuple[Any, int]:
     """Call `send()` until it returns something worth keeping.
 
     Returns `(response, attempts_used)`. A final 429/5xx is returned rather
     than raised, so the caller still sees the real status and can say why the
     page is missing; non-transient exceptions and exhausted attempts re-raise.
+
+    ``stop_event`` (optional) aborts the retry loop: an already-set event
+    raises :class:`AbortedError` before the next attempt, and a backoff sleep
+    wakes up as soon as the event fires.
     """
     log = logger or get_logger("wechat-scraper")
     attempts = max(1, int(max_attempts or 1))
+
+    def pause(wait: float) -> None:
+        if stop_event is not None and sleeper is time.sleep:
+            stop_event.wait(wait)
+        else:
+            sleeper(wait)
+
     for attempt in range(1, attempts + 1):
+        if stop_event is not None and stop_event.is_set():
+            raise AbortedError("并发任务已中止，停止重试")
         try:
             response = send()
         except Exception as e:
@@ -649,7 +733,7 @@ def fetch_with_retry(
             wait += random.uniform(0, jitter)
             log.warning(f"网络异常({type(e).__name__})，第 {attempt}/{attempts} 次，"
                         f"{wait:.1f}s 后重试")
-            sleeper(wait)
+            pause(wait)
             continue
 
         status = int(getattr(response, "status_code", 200) or 200)
@@ -659,23 +743,29 @@ def fetch_with_retry(
         wait = retry_after_seconds(response, backoff * (2 ** (attempt - 1)))
         wait = min(max_wait, wait) + random.uniform(0, jitter)
         log.warning(f"HTTP {status}，第 {attempt}/{attempts} 次，{wait:.1f}s 后重试")
-        sleeper(wait)
+        pause(wait)
 
 
 # ---------------------------------------------------------------------------
 # Logging
 # ---------------------------------------------------------------------------
 
+_LOGGER_LOCK = threading.Lock()
+
+
 def get_logger(name: str = "wechat-scraper"):
-    """Get a simple logger."""
+    """Get a simple logger (handler setup is guarded for worker threads)."""
     import logging
     logger = logging.getLogger(name)
-    if not logger.handlers:
-        handler = logging.StreamHandler()
-        handler.setFormatter(logging.Formatter(
-            "[%(asctime)s] %(levelname)s %(name)s: %(message)s",
-            datefmt="%H:%M:%S"
-        ))
-        logger.addHandler(handler)
-        logger.setLevel(logging.INFO)
+    if logger.handlers:
+        return logger
+    with _LOGGER_LOCK:
+        if not logger.handlers:
+            handler = logging.StreamHandler()
+            handler.setFormatter(logging.Formatter(
+                "[%(asctime)s] %(levelname)s %(name)s: %(message)s",
+                datefmt="%H:%M:%S"
+            ))
+            logger.addHandler(handler)
+            logger.setLevel(logging.INFO)
     return logger

@@ -1,12 +1,12 @@
-# wechat-article-scraper v1.4.0 · 微信公众号图文爬取与知识库导出
+# wechat-article-scraper v1.5.0 · 微信公众号图文爬取与知识库导出
 
 <a id="top"></a>
 
 ![封面：微信公众号图文爬取与知识库导出 — WeChat Article Scraper](assets/cover.png)
 
-> **中文** · 公众号文章采集：搜狗发现 + 全文抓取，导出 Markdown / Text / HTML / JSON，支持去重、增量与 IMA / Dify / Obsidian 同步
+> **中文** · 公众号文章采集：搜狗发现 + 全文抓取，多线程并发 + 线程安全限速，导出 Markdown / Text / HTML / JSON，支持去重、增量与 IMA / Dify / Obsidian 同步
 >
-> **English** · WeChat article scraper: Sogou discovery plus full-text fetch, exports Markdown / Text / HTML / JSON, with dedupe, incremental runs and IMA / Dify / Obsidian sync
+> **English** · WeChat article scraper: Sogou discovery plus full-text fetch, multi-threaded with a thread-safe rate limiter, exports Markdown / Text / HTML / JSON, with dedupe, incremental runs and IMA / Dify / Obsidian sync
 
 **中文** · [⚡ 30 秒上手](#quickstart) · [English ↓](#english) · [下载 ZIP](https://github.com/xiaciyiding24/wechat-article-scraper/releases/latest/download/wechat-article-scraper.zip)
 
@@ -46,6 +46,7 @@ python -c "from scrapers.sogou_search import SogouWeChatSearcher; s=SogouWeChatS
 ## 核心能力
 
 - **三种采集方式**：搜狗微信搜索发现（按公众号名称 / 关键词 / 日期范围组合检索）、URL 直接抓取（单个 / 批量 / 文本提取）、`batch_scrape` 批量一体化。
+- **多线程并发爬取（v1.5）**：全文抓取默认 4 线程、搜狗翻页默认 2 线程、图片下载默认 4 线程，结果保序、单条异常不影响整批；线程安全限速器用“锁内预留槽位 + 锁外睡眠”保证并发下请求起始间隔仍服从 `rate_limit_*`（并发只重叠网络延迟与限速等待，不提高请求速率）；每线程独立 `requests.Session` 并共享 Cookie Jar；同一 URL 单飞只抓一次；连续命中验证页达到阈值自动熔断剩余任务；缓存原子写、命中不再等限速。详见 [docs/concurrency.md](docs/concurrency.md)。
 - **全文解析**：标题、作者 / 公众号、发布日期、摘要、正文与图片；搜狗 `/link?url=` 是 JS 拼接的跳转页，抓取时会还原真实链接并复用搜索会话完成两跳请求。
 - **四种输出格式**：Markdown / Text / HTML / JSON，可 ZIP 打包；另有纯文本 Markdown 目录（`.md` + `index.csv` + 摘要）。ZIP 里的本地 HTML 先转义正文再生成，避免抓到的脚本在本地浏览器执行。
 - **三大知识库同步**：IMA / Dify Dataset / Obsidian Vault。未配置 IMA / Dify 的 API Key 时自动回退为本地文件导出；Obsidian 的 `folder` 被限制在 vault 内。
@@ -54,7 +55,7 @@ python -c "from scrapers.sogou_search import SogouWeChatSearcher; s=SogouWeChatS
 - **增量采集**：`data/scrape_history.json` 记录爬取历史；`filter_new_articles` 只保留未见过的文章。链接规范化后，带 `chksm` / `from` / `scene` 等跟踪参数的同一篇文章只记一条。
 - **离线分析**：抽取式摘要、高频关键词与批量统计；纯标准库，无需 API Key、不联网。
 - **图片本地化**：批量下载文章配图并改写 Markdown 链接；正文已内嵌的图片不会在文末重复追加。
-- **网络层**：自动限速 + 搜索 / 全文抓取缓存（TTL、条数上限、失败不缓存、按跳转链接与稳定链接双键保存）+ 只对 429/5xx/超时等瞬时故障按 2 的幂退避重试（遵守 `Retry-After`）+ 验证页与 403/429 限流显式回报 `blocked`。
+- **网络层**：自动限速（线程安全，并发下仍按槽位排队）+ 搜索 / 全文抓取缓存（TTL、条数上限、失败不缓存、按跳转链接与稳定链接双键保存、原子写入）+ 只对 429/5xx/超时等瞬时故障按 2 的幂退避重试（遵守 `Retry-After`，重试同样排限速槽位）+ 验证页与 403/429 限流显式回报 `blocked` + 连续限流熔断。
 - **MCP Server**：21 个工具，stdio JSON-RPC 2.0，帧通道固定 UTF-8（中文 Windows 的 ANSI 代码页不再被标题里的 emoji 崩掉）。
 
 ### 21 个 MCP 工具
@@ -102,8 +103,11 @@ articles = searcher.search_account_articles("人民日报", keyword="AI")
 if searcher.blocked:
     print("被限流：请降速或配置代理")
 
-# 2) 获取全文（搜狗 /link?url= 跳转链接同样支持）
-articles = ArticleFetcher().enrich_articles(articles)
+# 2) 获取全文（搜狗 /link?url= 跳转链接同样支持；默认 4 线程并发、保序、连续 3 篇验证页熔断）
+fetcher = ArticleFetcher(max_workers=4, abort_after_blocked=3)
+articles = fetcher.enrich_articles(articles)
+# 单次调用可覆盖线程数：max_workers=1 为顺序抓取（排障用）
+# articles = fetcher.enrich_articles(articles, max_workers=1)
 
 # 3) 增量：只保留历史里没出现过的文章，然后记账
 state = StateStore()
@@ -132,20 +136,24 @@ python clean.py --check                      # 只报告运行期残留
 | 字段 | 作用 |
 |---|---|
 | `sogou.rate_limit_min` / `sogou.rate_limit_max` | 搜狗搜索请求间隔（3 / 8 秒） |
+| `sogou.max_workers` | 搜狗并发翻页线程数（2；`1` = 顺序翻页） |
 | `sogou.timeout` / `fetch.timeout` | 单次请求超时（15 / 20 秒） |
 | `sogou.proxy` / `fetch.proxy` | 可选 HTTP 代理（`null`） |
 | `sogou.raise_on_block` | 验证页默认回 `blocked: true`；设为 `true` 直接抛错（`false`） |
 | `net.retry_max_attempts` | 瞬时故障重试次数（3） |
 | `net.retry_backoff` / `net.retry_max_wait` / `net.retry_jitter` | 2 的幂退避（2.0）/ 单次最多等 60 秒 / 抖动（0.5） |
 | `fetch.rate_limit_min` / `fetch.rate_limit_max` | 文章全文获取间隔（2 / 5 秒） |
+| `fetch.max_workers` | 全文抓取并发线程数（4；`1` = 顺序抓取） |
+| `fetch.abort_after_blocked` | 连续命中验证/限流页达到该次数后熔断剩余任务（3；`0` = 不熔断） |
 | `fetch.max_auto_fetch` | 搜索后自动取全文篇数（20；0 = 不限） |
 | `fetch.cache_max_age_days` | 缓存过期天数（`null` = 永不过期） |
 | `fetch.cache_max_entries` | 缓存条数上限（500；0 = 不限），超出后按修改时间清理最旧条目 |
+| `image.max_workers` | 图片下载并发线程数（4；`1` = 顺序下载） |
 | `export.default_output_dir` | 导出目录（`null` = 系统临时目录） |
 | `obsidian.vault_path` | Obsidian vault 路径（`null`） |
 | `ima.api_key` / `dify.api_key` | 知识库 API Key（`null`，建议改用环境变量） |
 
-其他：`sogou.max_pages` 默认 5，`fetch.save_raw_html` 默认 `false`，`export.default_format` 默认 `zip`，`export.default_formats` 默认 `["markdown", "text", "json"]`，`ima.base_url` / `dify.base_url` 可改服务地址。
+其他：`sogou.max_pages` 默认 5，`fetch.save_raw_html` 默认 `false`，`export.default_format` 默认 `zip`，`export.default_formats` 默认 `["markdown", "text", "json"]`，`ima.base_url` / `dify.base_url` 可改服务地址。MCP 工具的 `search_wechat_articles` / `fetch_wechat_article` / `scrape_from_file` / `batch_scrape` / `download_article_images` 另支持单次调用参数 `concurrency`（`1` = 顺序，留空用配置值）。
 
 **环境变量（优先级更高）**
 
@@ -171,7 +179,11 @@ python clean.py --check                      # 只报告运行期残留
 ## 边界与注意事项
 
 - **不是微信官方 API**：文章发现依赖搜狗微信搜索，可能遇到验证码 / 验证页或 403 / 429。此时工具回报 `blocked: true` 和降速 / 配代理提示，并附带重试计数，不会把它当作 0 条结果。`config.sogou.raise_on_block: true` 可改为直接抛错。本工具不包含登录微信或绕过验证码的流程。
-- **只重试瞬时故障**：429 / 5xx / 超时 / 连接错误按 2 的幂退避重试并遵守 `Retry-After`；404 与签名错误是永久失败，不重试。重试次数记进 `stats.retries`。
+- **只重试瞬时故障**：429 / 5xx / 超时 / 连接错误按 2 的幂退避重试并遵守 `Retry-After`；404 与签名错误是永久失败，不重试。重试次数记进 `stats.retries`，且每次重试都会重新排限速槽位。
+- **并发不提高请求速率**：多线程只把“等限速槽位”和“网络往返”重叠，并去掉了旧版搜狗翻页之间重复的 `sleep(2~5s)`；请求起始间隔仍由 `rate_limit_min/max` 决定。调大 `max_workers` / `concurrency` 不会让搜狗或微信放行更多请求，遇到 `blocked: true` 应优先降并发、降速或配置代理。
+- **并发异常处理**：单条 URL 失败只生成带 `error` 的结果，不取消同批其它任务，结果保持输入顺序；同一 URL 并发请求只真正抓取一次（单飞，后到者计 `cache_hits`）；连续命中验证/限流页达到 `fetch.abort_after_blocked` 后熔断，未开始的任务返回 `aborted: ...`（搜索入口保留标题与摘要）；线程池无法创建时自动回退为顺序执行。
+- **线程安全**：工作线程各自持有 `requests.Session` 克隆并共享 Cookie Jar（搜狗 `/link` 跳转需要搜索页 Cookie）；统计计数加锁更新；缓存原子写入（Windows 读占用时短暂重试），命中直接返回缓存副本且不再等待限速器；缓存清理按保存次数节流。并发是线程级的，不要让多个进程同时写同一个 `data/` 目录。
+- **排障**：怀疑并发问题时把对应 `max_workers` 或工具参数 `concurrency` 设为 `1` 复现；`get_skill_stats().concurrency` 回报当前生效的并发配置。详见 [docs/concurrency.md](docs/concurrency.md)。
 - **搜狗跳转是 JS 重定向**：`weixin.sogou.com/link?url=` 不是 HTTP 跳转，而是 JS 拼出真实链接再 `location.replace`。抓取会解析并二次请求，且复用搜索会话（无 Cookie 的请求会被搜狗当作反爬目标）；`fetch_wechat_article` / `scrape_from_file` 可直接接收这类链接。
 - **自动取全文有上限**：搜索后默认只给前 20 篇取全文（`fetch.max_auto_fetch` / `fetch_limit`，0 = 不限）；超出部分保留标题 + 摘要并回 `fetch_capped`。`batch_scrape.max_articles` 只限制取全文的篇数，不丢弃其余搜索结果。
 - **全文可能缺失**：已删除 / 限制访问的历史文章拿不到正文时，保留搜索阶段的标题、摘要、公众号，不会被空结果覆盖。
@@ -184,17 +196,18 @@ python clean.py --check                      # 只报告运行期残留
 ## 测试与维护
 
 ```bash
-python run_tests.py                         # 发布记录 378 项，含真实子进程 stdio 协议测试与文档对账闸
+python run_tests.py                         # 发布记录 438 项，含真实子进程 stdio 协议测试与文档对账闸
 python scripts/check_workbuddy.py --strict  # frontmatter / 目录 / 版本 / 工具 / 测试 / 凭证 / 卫生
 python scripts/check_workbuddy.py --json    # 机读报告
 python clean.py --check                     # 只报告运行期残留，干净则退出码 0
 python clean.py --zip                       # 清理后在技能包外打包并重开归档自检
 ```
 
-v1.4.0 发布记录为 378 项，含真实子进程 stdio 协议测试与文档对账闸；请以你本地 `python run_tests.py` 的实测结果为准。`tests/conftest.py` 会把缓存 / 历史 / 导出目录重定向到临时目录。`clean.py --zip` 会把归档写到技能目录同级位置，并跳过 `.pyc` / `__pycache__` / `data/cache` 与 `data/scrape_history.json`。规范对照见 [references/workbuddy-compliance.md](references/workbuddy-compliance.md)，排障见 [references/troubleshooting.md](references/troubleshooting.md)。
+v1.5.0 发布记录为 438 项，含真实子进程 stdio 协议测试、文档对账闸与并发回归（`tests/test_v150_concurrency.py` 60 项）；请以你本地 `python run_tests.py` 的实测结果为准。`tests/conftest.py` 会把缓存 / 历史 / 导出目录重定向到临时目录。`clean.py --zip` 会把归档写到技能目录同级位置，并跳过 `.pyc` / `__pycache__` / `data/cache` 与 `data/scrape_history.json`。规范对照见 [references/workbuddy-compliance.md](references/workbuddy-compliance.md)，排障见 [references/troubleshooting.md](references/troubleshooting.md)，并发说明见 [docs/concurrency.md](docs/concurrency.md)。
 
 ## 版本记录
 
+- **v1.5.0** — 多线程并发爬取：全文抓取 / 搜狗翻页 / 图片下载改为有界线程池并发（默认 4 / 2 / 4，结果保序、单条异常隔离）；`RateLimiter` 重写为线程安全的槽位预留（单调时钟、锁外睡眠、支持停止事件），重试同样排限速槽位；每线程独立 `requests.Session` 并共享 Cookie Jar；同 URL 单飞；连续验证页熔断（`fetch.abort_after_blocked`）；缓存原子写、命中不等限速、清理节流；统计计数加锁；去掉搜狗翻页与限速器重复的 `sleep(2~5s)`；MCP 工具新增 `concurrency` 参数、`get_skill_stats` 新增 `concurrency` 段；新增 `tests/test_v150_concurrency.py` 60 项回归，测试 378→438；新增中英双语并发说明 `docs/concurrency.md`。
 - **v1.4.0** — 批量爬取不再吞文章（`max_articles` 只限制取全文篇数，其余保留并回 `fetch_capped`）；搜狗跳转链接可直接取全文；导出不重复追加已内嵌图片；搜索支持 `days` 与 `sort_by`；缓存条数上限（默认 500）；MCP 协议版本协商、缺 `requests` 时降级；`download_article_images` schema 补上 `max_articles`。测试 345→378。
 - **v1.3.0** — WorkBuddy 规范对齐：frontmatter 补齐，新增 `references/`、`templates/`、`scripts/` 与合规自检入口。
 - **v1.2.0** — 重试接进请求层；`blocked` 显式回报；自动取全文上限；MCP 帧通道锁 UTF-8；Obsidian 路径越界防护；凭证环境变量优先。
@@ -204,7 +217,7 @@ v1.4.0 发布记录为 378 项，含真实子进程 stdio 协议测试与文档�
 <a id="english"></a>
 ## English
 
-WeChat Article Scraper is a `SKILL.md`-based skill and Python toolkit for turning WeChat Official Account (公众号) articles into clean, local, searchable archives. It combines Sogou WeChat search discovery with full-text fetching, filtering and de-duplication, offline digest generation, export and knowledge-base sync. Everything is available to an agent through 21 MCP tools over stdio.
+WeChat Article Scraper is a `SKILL.md`-based skill and Python toolkit for turning WeChat Official Account (公众号) articles into clean, local, searchable archives. It combines Sogou WeChat search discovery with full-text fetching, filtering and de-duplication, offline digest generation, export and knowledge-base sync. Since v1.5 the network layer is multi-threaded with a thread-safe rate limiter, single-flight URL fetching and a captcha circuit breaker. Everything is available to an agent through 21 MCP tools over stdio.
 
 ### Who it is for
 
@@ -216,12 +229,13 @@ WeChat Article Scraper is a `SKILL.md`-based skill and Python toolkit for turnin
 ### What it does
 
 - **Discovery and fetching.** Sogou WeChat search finds articles by account name, keyword and date range. Direct `mp.weixin.qq.com` links work too, including Sogou `/link?url=` pages, which are resolved through their JavaScript redirect with the search session reused. `batch_scrape` chains search → de-duplication → full-text fetch → export.
+- **Concurrent crawling (v1.5).** Full-text fetches run on a bounded pool (4 workers by default), Sogou pages in chunks of 2, image downloads on 4 workers. Results keep input order and one failing item never cancels the batch. The thread-safe rate limiter reserves send slots under a lock and sleeps outside it, so request starts still obey `rate_limit_*` — concurrency overlaps latency and rate-limit waits instead of raising request rate. Each thread owns a cloned `requests.Session` sharing the cookie jar; the same URL is fetched once under concurrency (single-flight); after `fetch.abort_after_blocked` consecutive captcha pages the remaining items are aborted; cache writes are atomic and cache hits no longer wait for the limiter. See [docs/concurrency.md](docs/concurrency.md).
 - **Parsing and export.** Articles become structured records (title, author/account, publish date, summary, body, images). Supported formats are Markdown, Text, HTML and JSON — packed into a ZIP, or as a text-only Markdown folder with `index.csv` and a digest. Images can be localised and their Markdown links rewritten.
 - **Knowledge bases.** One-call export to IMA, Dify Dataset or an Obsidian vault. IMA and Dify keys are read from environment variables first; without keys those exporters fall back to local files. Obsidian `folder` values are constrained to the vault.
 - **Filtering and de-duplication.** Date-range and keyword filters, relevance ranking, and explicit `sort_by` values: `date_desc`, `date_asc`, `title`, `words`, `account`, `relevance`. De-duplication combines canonical URLs, content hashes and title similarity, and reports a reason for every duplicate.
 - **Incremental collection.** A local history journal keyed by normalised links lets `filter_new_articles` / `incremental` keep only unseen articles; tracking parameters such as `chksm`, `from` and `scene` do not create duplicates.
 - **Offline analysis.** Extractive summaries, top keywords and batch statistics use the standard library only — no API key or network.
-- **Network hygiene.** Searches and fetches are rate-limited. Only transient errors (429/5xx/timeouts/connection errors) are retried, with exponential backoff and `Retry-After`; 404 and signature errors fail fast. Responses are cached with a TTL and a default 500-entry cap. Verification pages and persistent 403/429 responses set `blocked: true` instead of masquerading as zero results; search-time full-text fetches are capped at 20 by default and report `fetch_capped`.
+- **Network hygiene.** Searches and fetches are rate-limited by a thread-safe limiter. Only transient errors (429/5xx/timeouts/connection errors) are retried, with exponential backoff and `Retry-After`; 404 and signature errors fail fast, and retries reserve a fresh rate-limit slot. Responses are cached with a TTL and a default 500-entry cap, written atomically. Verification pages and persistent 403/429 responses set `blocked: true` instead of masquerading as zero results; search-time full-text fetches are capped at 20 by default and report `fetch_capped`. A circuit breaker stops the batch after repeated captcha pages.
 
 ### Quick start
 
@@ -237,23 +251,25 @@ python mcp_server.py   # stdio JSON-RPC 2.0 server, 21 tools
 
 ### Configuration and boundaries
 
-`config.json` holds the rate-limit intervals (search 3–8 s by default, fetch 2–5 s), timeouts (15 s / 20 s), proxies, retry policy (3 attempts, exponential backoff, max wait 60 s, jitter), the auto-fetch cap (20), cache TTL and entry count (default 500), and export defaults. Environment variables override it:
+`config.json` holds the rate-limit intervals (search 3–8 s by default, fetch 2–5 s), timeouts (15 s / 20 s), proxies, retry policy (3 attempts, exponential backoff, max wait 60 s, jitter), concurrency (`sogou.max_workers` 2, `fetch.max_workers` 4, `fetch.abort_after_blocked` 3, `image.max_workers` 4), the auto-fetch cap (20), cache TTL and entry count (default 500), and export defaults. Environment variables override it:
 
 - `WECHAT_SCRAPER_EXPORT_DIR` — export directory (defaults to `export.default_output_dir`, then the system temp directory)
 - `WECHAT_SCRAPER_DATA_DIR` — cache and history directory (defaults to `data/`)
 - `WECHAT_SCRAPER_IMA_API_KEY`, `WECHAT_SCRAPER_DIFY_API_KEY` — knowledge-base keys; prefer these over `config.json`, which ships with the package
 
-`get_skill_stats` reports whether a credential is configured and where it came from, never the secret itself. Do not commit real keys. Exports and binaries default to the system temp directory, not the skill folder.
+`get_skill_stats` reports whether a credential is configured and where it came from, never the secret itself. Do not commit real keys. Exports and binaries default to the system temp directory, not the skill folder. MCP tools `search_wechat_articles`, `fetch_wechat_article`, `scrape_from_file`, `batch_scrape` and `download_article_images` accept an optional `concurrency` override (`1` = sequential); `get_skill_stats().concurrency` reports the effective values.
 
 ### Limitations
 
 - **Not an official WeChat API.** Discovery depends on Sogou WeChat search. Verification pages, captchas and rate limits can interrupt it; the result marks `blocked: true` with retry counts and suggests lowering the rate or using a proxy. There is no WeChat login or captcha-bypass flow.
+- **Concurrency does not raise the request rate.** Starts are still paced by `rate_limit_min/max`; threads only overlap rate-limit waits with network latency and remove the old duplicate `sleep(2–5 s)` between Sogou pages. Raising `max_workers` / `concurrency` will not make Sogou or WeChat accept more requests — on `blocked: true` lower concurrency, raise the intervals or configure a proxy instead.
+- **Concurrency failure handling.** A failed URL becomes an error record for that item only; results stay ordered. Concurrent requests for the same URL share one fetch (followers count as `cache_hits`). After `abort_after_blocked` consecutive captcha pages the remaining items return `aborted: ...` (search entry points keep title and summary). If the thread pool cannot start, items run sequentially. Concurrency is thread-level: do not point several processes at the same `data/` directory.
 - **Fetch caps are deliberate.** After a search only the first 20 articles are fetched in full by default (`fetch_limit`; `0` = unlimited). The rest keep title and summary and are counted in `fetch_capped`; `batch_scrape.max_articles` caps full-text fetches without dropping search results.
 - **Missing full text stays missing.** Deleted or restricted articles keep the title, summary and account metadata captured during search instead of being overwritten by an empty record.
 - **Sogou links take two requests.** `/link?url=` is a JavaScript-built redirect: the fetcher resolves it and requests again, reusing the search session because cookieless requests can be flagged. Expect network latency plus the built-in 2–5 s fetch interval.
 - **Summaries are extractive, not generative.** They are word-frequency sentence selections; keyword counts are frequency-based. De-duplication is heuristic and may merge near-identical titles or miss paraphrased duplicates.
 - **Caches and history are local.** Cache entries are bounded (default 500, oldest pruned first); `get_cache_status` / `clear_article_cache` manage them. `data/scrape_history.json` is not uploaded by `clean.py --zip`; only `python clean.py --all` deletes it.
-- **Release test counts are not a live guarantee.** v1.4.0 recorded 378 tests, including real subprocess stdio protocol tests. Run `python run_tests.py` in your own environment rather than assuming the suite is green.
+- **Release test counts are not a live guarantee.** v1.5.0 recorded 438 tests, including real subprocess stdio protocol tests and the concurrency suite (`tests/test_v150_concurrency.py`, 60 tests). Run `python run_tests.py` in your own environment rather than assuming the suite is green.
 
 ---
 

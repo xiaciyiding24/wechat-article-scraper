@@ -10,6 +10,7 @@ import sys
 # dropped next to the sources get the skill package rejected on upload.
 sys.dont_write_bytecode = True
 
+import inspect
 import json
 import os
 from datetime import datetime
@@ -46,7 +47,7 @@ from exporters.obsidian_exporter import ObsidianExporter
 logger = get_logger("mcp-server")
 
 SERVER_NAME = "wechat-article-scraper"
-SERVER_VERSION = "1.4.0"
+SERVER_VERSION = "1.5.0"
 
 # Newest first. `initialize` echoes the client's version when it is one we
 # know, and otherwise answers with the newest one we speak.
@@ -92,6 +93,7 @@ def _get_searcher():
             proxy=sogou_cfg.get("proxy"),
             raise_on_block=sogou_cfg.get("raise_on_block", False),
             timeout=sogou_cfg.get("timeout", 15),
+            max_workers=sogou_cfg.get("max_workers") or 2,
             **_net_options(cfg),
         )
     return _searcher
@@ -110,17 +112,64 @@ def _get_fetcher():
             cache_max_age_days=fetch_cfg.get("cache_max_age_days"),
             cache_max_entries=fetch_cfg.get("cache_max_entries"),
             timeout=fetch_cfg.get("timeout", 20),
+            max_workers=fetch_cfg.get("max_workers") or 4,
+            abort_after_blocked=(
+                3 if fetch_cfg.get("abort_after_blocked") is None
+                else fetch_cfg.get("abort_after_blocked")
+            ),
             **_net_options(cfg),
         )
     return _fetcher
 
 
+def _optional_workers(value: Any) -> Optional[int]:
+    """Parse a per-call concurrency override; None means "use config"."""
+    if value is None:
+        return None
+    try:
+        return max(1, int(value))
+    except (TypeError, ValueError):
+        return None
+
+
+def _accepts_kwarg(func, name: str) -> bool:
+    try:
+        return name in inspect.signature(func).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def _enrich(fetcher, articles, session, concurrency: Optional[int] = None):
+    """Call ``fetcher.enrich_articles`` with an optional worker override.
+
+    Test doubles and third-party fetchers may implement the older signature
+    without ``max_workers``; the override is forwarded only when supported.
+    """
+    if concurrency is not None and _accepts_kwarg(
+        fetcher.enrich_articles, "max_workers"
+    ):
+        return fetcher.enrich_articles(
+            articles, session=session, max_workers=concurrency
+        )
+    return fetcher.enrich_articles(articles, session=session)
+
+
+def _concurrency_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """Effective concurrency settings for self-check output."""
+    return {
+        "sogou_max_workers": cfg.get("sogou", {}).get("max_workers", 2),
+        "fetch_max_workers": cfg.get("fetch", {}).get("max_workers", 4),
+        "abort_after_blocked": cfg.get("fetch", {}).get("abort_after_blocked", 3),
+        "image_max_workers": cfg.get("image", {}).get("max_workers", 4),
+    }
+
+
 def _auto_fetch_cap() -> int:
     """How many search hits may be full-text fetched without being asked for.
 
-    Each fetch sleeps 2-5 s to stay under Sogou's rate limits, so an unbounded
-    fetch blocks the single-threaded stdio loop for minutes and the client
-    times out. 0 or null in config means "no cap".
+    Each fetch still waits 2-5 s for its rate-limit slot even with worker
+    threads, so an unbounded fetch blocks the single-threaded stdio loop for
+    minutes and the client times out. 0 or null in config means "no cap".
     """
     return int(_get_config().get("fetch", {}).get("max_auto_fetch", 20) or 0)
 
@@ -206,6 +255,10 @@ TOOLS = [
                     "enum": ["date_desc", "date_asc", "title", "words",
                              "account", "relevance"],
                 },
+                "concurrency": {
+                    "type": "integer",
+                    "description": "取全文的并发线程数；留空用 config.fetch.max_workers（默认 4），1=顺序抓取",
+                },
             },
             "required": [],
         },
@@ -222,6 +275,10 @@ TOOLS = [
                         {"type": "string"},
                         {"type": "array", "items": {"type": "string"}},
                     ],
+                },
+                "concurrency": {
+                    "type": "integer",
+                    "description": "并发抓取线程数；留空用 config.fetch.max_workers（默认 4），1=顺序抓取",
                 },
             },
             "required": ["urls"],
@@ -459,6 +516,10 @@ TOOLS = [
                     "description": "是否同时生成本地摘要（关键词+逐篇摘要）",
                     "default": False,
                 },
+                "concurrency": {
+                    "type": "integer",
+                    "description": "取全文的并发线程数；留空用 config.fetch.max_workers（默认 4），1=顺序抓取",
+                },
             },
             "required": [],
         },
@@ -507,6 +568,10 @@ TOOLS = [
             "type": "object",
             "properties": {
                 "file_path": {"type": "string", "description": "包含 URL 的文本文件路径"},
+                "concurrency": {
+                    "type": "integer",
+                    "description": "并发抓取线程数；留空用 config.fetch.max_workers（默认 4）",
+                },
             },
             "required": ["file_path"],
         },
@@ -559,6 +624,10 @@ TOOLS = [
                     "type": "integer",
                     "description": "最多处理多少篇文章",
                     "default": 20,
+                },
+                "concurrency": {
+                    "type": "integer",
+                    "description": "图片并发下载线程数；留空用 config.image.max_workers（默认 4）",
                 },
             },
             "required": ["articles"],
@@ -702,8 +771,9 @@ def handle_search(args: Dict[str, Any]) -> Dict[str, Any]:
             to_fetch = articles[:cap] if cap else articles
             # Reuse the search session: Sogou /link redirects 403 the antispider
             # page unless the request carries the cookies from the results page.
-            enriched = fetcher.enrich_articles(
-                to_fetch, session=getattr(searcher, "session", None)
+            enriched = _enrich(
+                fetcher, to_fetch, getattr(searcher, "session", None),
+                _optional_workers(args.get("concurrency")),
             )
             # Everything past the cap still ships, just without full text.
             articles = enriched + articles[len(to_fetch):]
@@ -746,10 +816,11 @@ def handle_fetch(args: Dict[str, Any]) -> Dict[str, Any]:
     except ImportError as e:
         return {"error": str(e), "hint": "pip install requests 后重试", "articles": []}
 
+    concurrency = _optional_workers(args.get("concurrency"))
     if isinstance(urls_input, list):
-        articles = scraper.scrape_urls(urls_input)
+        articles = scraper.scrape_urls(urls_input, max_workers=concurrency)
     elif isinstance(urls_input, str):
-        articles = scraper.scrape_from_text(urls_input)
+        articles = scraper.scrape_from_text(urls_input, max_workers=concurrency)
     else:
         return {"error": "urls 参数无效", "articles": []}
 
@@ -943,8 +1014,9 @@ def handle_batch_scrape(args: Dict[str, Any]) -> Dict[str, Any]:
     # the result list, which is what `max_articles` used to silently truncate.
     max_articles = args.get("max_articles", 30)
     to_fetch = articles[:max_articles] if max_articles else articles
-    fetched = fetcher.enrich_articles(
-        to_fetch, session=getattr(searcher, "session", None)
+    fetched = _enrich(
+        fetcher, to_fetch, getattr(searcher, "session", None),
+        _optional_workers(args.get("concurrency")),
     )
     tail = articles[len(to_fetch):]
     articles = fetched + tail
@@ -1089,7 +1161,9 @@ def handle_scrape_from_file(args: Dict[str, Any]) -> Dict[str, Any]:
     if not Path(file_path).exists():
         return {"error": f"文件不存在: {file_path}"}
     scraper = DirectUrlScraper(_get_fetcher())
-    articles = scraper.scrape_from_file(file_path)
+    articles = scraper.scrape_from_file(
+        file_path, max_workers=_optional_workers(args.get("concurrency"))
+    )
     return {
         "articles": articles,
         "total": len(articles),
@@ -1151,10 +1225,15 @@ def handle_download_images(args: Dict[str, Any]) -> Dict[str, Any]:
     articles = args.get("articles", [])
     if not articles:
         return {"error": "没有文章可处理"}
+    cfg = _get_config()
+    image_workers = _optional_workers(args.get("concurrency"))
+    if image_workers is None:
+        image_workers = _optional_workers(cfg.get("image", {}).get("max_workers")) or 4
     downloader = ImageDownloader(
         output_dir=args.get("output_dir"),
         max_images=args.get("max_images", 30),
-        proxy=_get_config().get("fetch", {}).get("proxy"),
+        proxy=cfg.get("fetch", {}).get("proxy"),
+        max_workers=image_workers,
     )
     return downloader.download_for_articles(
         articles, max_articles=args.get("max_articles", 20)
@@ -1269,6 +1348,7 @@ def handle_skill_stats(args: Dict[str, Any]) -> Dict[str, Any]:
             "cache_max_entries": cfg.get("fetch", {}).get("cache_max_entries"),
             "fetcher_stats": fetcher_stats,
         },
+        "concurrency": _concurrency_config(cfg),
         "cache": cache_status,
         "history": _get_state().stats(),
         "checked_at": datetime.now().isoformat(),
