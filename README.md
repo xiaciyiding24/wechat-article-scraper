@@ -8,6 +8,8 @@
 >
 > **English** · WeChat article scraper: Sogou discovery plus full-text fetch, multi-threaded with a thread-safe rate limiter, exports Markdown / Text / HTML / JSON, with dedupe, incremental runs and IMA / Dify / Obsidian sync
 
+**Start here / 从这里开始** · [⚡ Quickstart / 30 秒上手](#quickstart) · [English](#english) · [Download ZIP / 下载](https://github.com/xiaciyiding24/wechat-article-scraper/releases/latest/download/wechat-article-scraper.zip) · [All 29 Skills / 全部合集](https://github.com/xiaciyiding24/xiaciyiding24)
+
 **中文** · [⚡ 30 秒上手](#quickstart) · [English ↓](#english) · [下载 ZIP](https://github.com/xiaciyiding24/wechat-article-scraper/releases/latest/download/wechat-article-scraper.zip)
 
 <a id="quickstart"></a>
@@ -272,6 +274,13 @@ python mcp_server.py   # stdio JSON-RPC 2.0 server, 21 tools
 - **Release test counts are not a live guarantee.** v1.5.0 recorded 438 tests, including real subprocess stdio protocol tests and the concurrency suite (`tests/test_v150_concurrency.py`, 60 tests). Run `python run_tests.py` in your own environment rather than assuming the suite is green.
 
 ---
+
+
+
+## 使用边界 / Usage boundaries
+
+- **中文**：请先阅读 `SKILL.md` 与仓库内的 `references/`；核验输入、来源、假设与输出，再用于实际决策。涉及外部发送、提交、付款、投资或隐私数据时，最终操作由用户确认。
+- **English**: Read `SKILL.md` and the repository references first. Verify inputs, sources, assumptions and outputs before acting. For external messages, submissions, payments, investments or private data, the user should make the final decision.
 
 ## License / 许可
 
