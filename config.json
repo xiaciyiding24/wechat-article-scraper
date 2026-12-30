@@ -1,7 +1,13 @@
 {
   "name": "wechat-article-scraper",
-  "version": "1.5.0",
+  "version": "1.7.0",
   "description": "微信公众号图文爬取 Skill 配置",
+
+  "rag": {
+    "chunk_size": 600,
+    "overlap": 100,
+    "note": "RAG 语料包导出的默认分块参数：chunk_size 是每块目标字数（限 200-4000），overlap 是长段落硬切分时块间重叠字数（不超过 chunk_size 一半）"
+  },
 
   "sogou": {
     "rate_limit_min": 3.0,

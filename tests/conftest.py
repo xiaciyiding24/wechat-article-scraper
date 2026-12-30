@@ -27,3 +27,5 @@ def isolated_dirs(tmp_path, monkeypatch):
         mcp_server._fetcher = None
         mcp_server._state = None
         mcp_server._config = None
+        mcp_server._index = None
+        mcp_server._subs = None

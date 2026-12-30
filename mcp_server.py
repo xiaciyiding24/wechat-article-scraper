@@ -32,6 +32,8 @@ from core.filters import (
 )
 from core.dedup import Deduplicator
 from core.state_store import StateStore
+from core.subscriptions import SubscriptionStore
+from core.search_index import SearchIndex
 from core.summarizer import build_digest, summarize_article, article_stats
 from core.image_downloader import ImageDownloader
 from core.article_parser import parse_article_html, extract_article_meta_from_html
@@ -43,11 +45,14 @@ from exporters.markdown_exporter import MarkdownExporter
 from exporters.ima_exporter import ImaExporter
 from exporters.dify_exporter import DifyExporter
 from exporters.obsidian_exporter import ObsidianExporter
+from exporters.rag_exporter import RagExporter
+from exporters.epub_exporter import EpubExporter
+from exporters.catalog_exporter import CatalogExporter
 
 logger = get_logger("mcp-server")
 
 SERVER_NAME = "wechat-article-scraper"
-SERVER_VERSION = "1.5.0"
+SERVER_VERSION = "1.7.0"
 
 # Newest first. `initialize` echoes the client's version when it is one we
 # know, and otherwise answers with the newest one we speak.
@@ -61,6 +66,8 @@ _config = None
 _searcher = None
 _fetcher = None
 _state = None
+_index = None
+_subs = None
 
 
 def _get_config():
@@ -179,6 +186,20 @@ def _get_state():
     if _state is None:
         _state = StateStore()
     return _state
+
+
+def _get_index():
+    global _index
+    if _index is None:
+        _index = SearchIndex()
+    return _index
+
+
+def _get_subs():
+    global _subs
+    if _subs is None:
+        _subs = SubscriptionStore()
+    return _subs
 
 
 # ---------------------------------------------------------------------------
@@ -520,6 +541,11 @@ TOOLS = [
                     "type": "integer",
                     "description": "取全文的并发线程数；留空用 config.fetch.max_workers（默认 4），1=顺序抓取",
                 },
+                "auto_index": {
+                    "type": "boolean",
+                    "description": "本次采集结果自动写入本地全文索引（FTS5），便于后续离线检索与导出",
+                    "default": False,
+                },
             },
             "required": [],
         },
@@ -688,9 +714,269 @@ TOOLS = [
         },
     },
     {
+        "name": "index_articles",
+        "description": "把文章写入本地全文索引（SQLite FTS5，中文 bigram 分词，纯离线），供后续全文检索。可传文章列表，或 from_history=true 把爬取历史一并入库（历史条目仅有标题可搜）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "articles": {
+                    "type": "array",
+                    "description": "文章列表（来自search/fetch/batch的结果）",
+                    "items": {"type": "object"},
+                },
+                "from_history": {
+                    "type": "boolean",
+                    "description": "同时把爬取历史里的文章（标题可搜）写入索引",
+                    "default": False,
+                },
+                "history_limit": {
+                    "type": "integer",
+                    "description": "from_history 时最多入库的历史条数",
+                    "default": 500,
+                },
+            },
+            "required": [],
+        },
+    },
+    {
+        "name": "search_indexed_articles",
+        "description": "在本地全文索引中检索已采集过的文章（BM25 排序 + 命中片段），支持按公众号与日期范围过滤。纯离线，不访问网络。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "查询词（多个词默认 AND 匹配）",
+                },
+                "match_any": {
+                    "type": "boolean",
+                    "description": "多个词改为 OR 匹配",
+                    "default": False,
+                },
+                "account": {"type": "string", "description": "按公众号过滤（模糊包含）"},
+                "start_date": {"type": "string", "description": "发布日期下限 YYYY-MM-DD"},
+                "end_date": {"type": "string", "description": "发布日期上限 YYYY-MM-DD"},
+                "days": {"type": "integer", "description": "回看天数（与 start_date 二选一）"},
+                "limit": {"type": "integer", "description": "最多返回条数", "default": 20},
+                "offset": {"type": "integer", "description": "分页起始偏移", "default": 0},
+                "sort_by": {
+                    "type": "string",
+                    "description": "排序方式：relevance / date_desc / date_asc / title",
+                    "enum": ["relevance", "date_desc", "date_asc", "title"],
+                    "default": "relevance",
+                },
+                "snippet_width": {
+                    "type": "integer",
+                    "description": "命中片段长度（字符）",
+                    "default": 80,
+                },
+            },
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "get_index_status",
+        "description": "查看本地全文索引统计：条目数、库文件大小、覆盖的公众号与日期范围、FTS5 可用性。",
+        "inputSchema": {"type": "object", "properties": {}, "required": []},
+    },
+    {
+        "name": "clear_article_index",
+        "description": "清空本地全文索引（不影响抓取缓存与爬取历史，重新 index_articles 即可重建）。",
+        "inputSchema": {"type": "object", "properties": {}, "required": []},
+    },
+    {
+        "name": "export_rag_corpus",
+        "description": "把文章导出为 RAG 语料包：按段落/句子边界分块的 JSONL（每行一个语料块，含标题/公众号/链接/日期/块序号等元数据），可直接导入 Dify Dataset 或本地向量库。纯本地，无二进制。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "articles": {"type": "array", "items": {"type": "object"}},
+                "filename": {"type": "string", "description": "输出文件名（不含扩展名）"},
+                "chunk_size": {
+                    "type": "integer",
+                    "description": "每块目标字数（约600，限200-4000）",
+                    "default": 600,
+                },
+                "overlap": {
+                    "type": "integer",
+                    "description": "长段落硬切分时的块间重叠字数",
+                    "default": 100,
+                },
+                "output_dir": {"type": "string", "description": "输出目录（留空用系统临时目录）"},
+            },
+            "required": ["articles"],
+        },
+    },
+    {
+        "name": "export_articles_epub",
+        "description": "把选中的文章打包成一本带目录的 EPUB 电子书（EPUB 3 兼容 EPUB 2 阅读器，纯标准库离线生成）。适合阅读器阅读与长期存档。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "articles": {"type": "array", "items": {"type": "object"}},
+                "filename": {"type": "string", "description": "输出文件名（不含扩展名）"},
+                "book_title": {"type": "string", "description": "书名（留空自动生成）"},
+                "book_author": {"type": "string", "description": "作者署名（留空取公众号名）"},
+                "output_dir": {"type": "string", "description": "输出目录（留空用系统临时目录）"},
+            },
+            "required": ["articles"],
+        },
+    },
+    {
+        "name": "manage_subscriptions",
+        "description": "管理主题订阅（公众号+关键词+回看天数的组合，保存后可反复一键查新）。action: add / remove / list / clear。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "description": "操作类型",
+                    "enum": ["add", "remove", "list", "clear"],
+                    "default": "list",
+                },
+                "name": {"type": "string", "description": "订阅名称（add/remove 必填）"},
+                "accounts": {
+                    "type": "array",
+                    "description": "公众号名称列表（add 与 keywords 至少一项；也接受逗号分隔字符串）",
+                    "items": {"type": "string"},
+                },
+                "keywords": {
+                    "type": "array",
+                    "description": "关键词列表（作为结果过滤条件；无 accounts 时逐词搜索）",
+                    "items": {"type": "string"},
+                },
+                "days": {
+                    "type": "integer",
+                    "description": "每次检查回看天数（默认7，限1-365）",
+                    "default": 7,
+                },
+            },
+            "required": [],
+        },
+    },
+    {
+        "name": "check_subscriptions",
+        "description": "执行主题订阅查新：逐订阅按公众号搜索（关键词作二次过滤），对照爬取历史只留新文章，可选取全文并写入历史。name 留空检查全部订阅。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "只检查这一个订阅（留空=全部）"},
+                "max_pages": {"type": "integer", "description": "每次搜索的最大页数", "default": 3},
+                "days": {
+                    "type": "integer",
+                    "description": "本次回看天数（留空用订阅自己的 days）",
+                },
+                "fetch_content": {
+                    "type": "boolean",
+                    "description": "是否为新文章取全文（默认否，只回标题/摘要）",
+                    "default": False,
+                },
+                "fetch_limit": {
+                    "type": "integer",
+                    "description": "取全文篇数上限；留空用 config.fetch.max_auto_fetch",
+                },
+                "concurrency": {
+                    "type": "integer",
+                    "description": "取全文并发线程数；留空用 config.fetch.max_workers",
+                },
+                "match_all": {
+                    "type": "boolean",
+                    "description": "订阅关键词 AND 匹配",
+                    "default": False,
+                },
+                "record_history": {
+                    "type": "boolean",
+                    "description": "把本次新文章写入爬取历史",
+                    "default": True,
+                },
+                "index_new": {
+                    "type": "boolean",
+                    "description": "把本次查到的新文章自动写入本地全文索引（FTS5）",
+                    "default": False,
+                },
+            },
+            "required": [],
+        },
+    },
+    {
         "name": "get_skill_stats",
         "description": "返回技能自检信息：版本、工具数量、依赖与配置状态、目录配置。用于确认环境是否就绪。",
         "inputSchema": {"type": "object", "properties": {}, "required": []},
+    },
+    {
+        "name": "export_indexed_articles",
+        "description": "从本地全文索引按查询词重建文章并一键导出（RAG JSONL / EPUB / Markdown / ZIP / CSV），实现采集→索引→检索→导出的纯离线闭环，无需把文章列表来回传递。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "检索词；留空导出符合过滤条件的全部索引文章"},
+                "match_any": {"type": "boolean", "description": "多个查询词改为 OR 匹配", "default": False},
+                "account": {"type": "string", "description": "按公众号过滤（模糊包含）"},
+                "start_date": {"type": "string", "description": "发布日期下限 YYYY-MM-DD"},
+                "end_date": {"type": "string", "description": "发布日期上限 YYYY-MM-DD"},
+                "days": {"type": "integer", "description": "回看天数（与 start_date 二选一）"},
+                "limit": {"type": "integer", "description": "最多导出篇数（1-500）", "default": 50},
+                "offset": {"type": "integer", "description": "分页起始偏移", "default": 0},
+                "sort_by": {
+                    "type": "string",
+                    "description": "排序方式",
+                    "enum": ["relevance", "date_desc", "date_asc", "title"],
+                    "default": "relevance",
+                },
+                "format": {
+                    "type": "string",
+                    "description": "导出格式",
+                    "enum": ["rag", "epub", "markdown", "zip", "csv"],
+                    "default": "rag",
+                },
+                "filename": {"type": "string", "description": "输出文件名（不含扩展名）"},
+                "output_dir": {"type": "string", "description": "输出目录（留空用系统临时目录）"},
+                "chunk_size": {"type": "integer", "description": "RAG 分块目标字数（200-4000）"},
+                "overlap": {"type": "integer", "description": "RAG 长段落切分重叠字数"},
+                "book_title": {"type": "string", "description": "EPUB 书名"},
+                "book_author": {"type": "string", "description": "EPUB 作者署名"},
+            },
+            "required": [],
+        },
+    },
+    {
+        "name": "export_articles_catalog",
+        "description": "导出文章元数据台账（CSV，UTF-8 BOM 方便 Excel 打开）与/或 RSS 2.0 订阅源（XML）。可传 articles，或从本地全文索引 / 爬取历史取材。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "articles": {"type": "array", "items": {"type": "object"}, "description": "文章列表"},
+                "from_index": {"type": "boolean", "description": "从本地全文索引读取文章（纯离线）", "default": False},
+                "from_history": {"type": "boolean", "description": "从爬取历史读取文章标题/链接", "default": False},
+                "history_limit": {"type": "integer", "description": "from_index / from_history 时最多读取条数", "default": 200},
+                "formats": {
+                    "type": "string",
+                    "description": "导出格式：csv / rss / both",
+                    "enum": ["csv", "rss", "both"],
+                    "default": "both",
+                },
+                "filename": {"type": "string", "description": "输出文件名（不含扩展名）"},
+                "output_dir": {"type": "string", "description": "输出目录（留空用系统临时目录）"},
+                "title": {"type": "string", "description": "RSS 频道标题"},
+                "link": {"type": "string", "description": "RSS 频道链接"},
+                "description": {"type": "string", "description": "RSS 频道描述"},
+            },
+            "required": [],
+        },
+    },
+    {
+        "name": "delete_indexed_articles",
+        "description": "按链接、公众号或日期上限精准删除本地全文索引中的条目（支持 dry_run 先预览命中数量，不影响抓取缓存与爬取历史）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "urls": {"type": "array", "items": {"type": "string"}, "description": "要删除的文章链接列表（支持数组或字符串）"},
+                "account": {"type": "string", "description": "按公众号模糊匹配删除"},
+                "before_date": {"type": "string", "description": "仅删除该日期之前的文章 YYYY-MM-DD"},
+                "dry_run": {"type": "boolean", "description": "只预览命中条目，不实际删除", "default": False},
+            },
+            "required": [],
+        },
     },
 ]
 
@@ -1065,6 +1351,14 @@ def handle_batch_scrape(args: Dict[str, Any]) -> Dict[str, Any]:
     if args.get("record_history", True) and articles:
         new_recorded = _get_state().record(articles)
 
+    # Step 9: Optional FTS5 indexing so the batch is immediately searchable
+    indexed = 0
+    if args.get("auto_index") and articles:
+        try:
+            indexed = _get_index().index_articles(articles).get("indexed", 0)
+        except RuntimeError as e:
+            export_result.setdefault("index_error", str(e))
+
     result = {
         "articles": articles,
         "total": len(articles),
@@ -1076,6 +1370,7 @@ def handle_batch_scrape(args: Dict[str, Any]) -> Dict[str, Any]:
             "already_known_skipped": skipped_known,
             "full_text_fetched": sum(1 for a in articles if a.get("word_count")),
             "new_in_history": new_recorded,
+            "indexed": indexed,
         },
         "query": {
             "account": account,
@@ -1296,6 +1591,264 @@ def handle_filter_new(args: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def handle_index_articles(args: Dict[str, Any]) -> Dict[str, Any]:
+    """Handle index_articles tool call."""
+    articles = list(args.get("articles") or [])
+    if args.get("from_history"):
+        state = _get_state()
+        history_limit = args.get("history_limit", 500)
+        for row in state.history(limit=history_limit):
+            # History rows carry no body text; their titles stay searchable.
+            articles.append({
+                "title": row.get("title", ""),
+                "link": row.get("link", ""),
+                "account": row.get("account", ""),
+                "pub_date": row.get("pub_date"),
+            })
+    if not articles:
+        return {"error": "没有文章可索引（传 articles 或 from_history=true）"}
+    try:
+        index = _get_index()
+    except RuntimeError as e:
+        return {"error": str(e)}
+    return index.index_articles(articles)
+
+
+def handle_search_index(args: Dict[str, Any]) -> Dict[str, Any]:
+    """Handle search_indexed_articles tool call."""
+    query = str(args.get("query") or "")
+    if not query.strip():
+        return {"error": "请提供 query 查询词"}
+    try:
+        index = _get_index()
+    except RuntimeError as e:
+        return {"error": str(e)}
+    return index.search(
+        query,
+        account=args.get("account"),
+        start_date=args.get("start_date"),
+        end_date=args.get("end_date"),
+        days=args.get("days"),
+        limit=args.get("limit", 20),
+        match_any=args.get("match_any", False),
+        snippet_width=args.get("snippet_width", 80),
+        offset=args.get("offset", 0),
+        sort_by=args.get("sort_by", "relevance"),
+    )
+
+
+def handle_index_status(args: Dict[str, Any]) -> Dict[str, Any]:
+    """Handle get_index_status tool call."""
+    try:
+        return _get_index().stats()
+    except RuntimeError as e:
+        return {"error": str(e), "fts5_available": False}
+
+
+def handle_clear_index(args: Dict[str, Any]) -> Dict[str, Any]:
+    """Handle clear_article_index tool call."""
+    try:
+        removed = _get_index().clear()
+    except RuntimeError as e:
+        return {"error": str(e)}
+    return {"index_entries_removed": removed}
+
+
+def handle_export_rag(args: Dict[str, Any]) -> Dict[str, Any]:
+    """Handle export_rag_corpus tool call."""
+    articles = args.get("articles", [])
+    if not articles:
+        return {"error": "没有文章可导出"}
+    exporter = RagExporter(output_dir=args.get("output_dir"), config=_get_config())
+    return exporter.export(
+        articles,
+        filename=args.get("filename"),
+        chunk_size=args.get("chunk_size"),
+        overlap=args.get("overlap"),
+    )
+
+
+def handle_export_epub(args: Dict[str, Any]) -> Dict[str, Any]:
+    """Handle export_articles_epub tool call."""
+    articles = args.get("articles", [])
+    if not articles:
+        return {"error": "没有文章可导出"}
+    exporter = EpubExporter(output_dir=args.get("output_dir"), config=_get_config())
+    return exporter.export(
+        articles,
+        filename=args.get("filename"),
+        book_title=args.get("book_title"),
+        book_author=args.get("book_author"),
+    )
+
+
+def handle_manage_subscriptions(args: Dict[str, Any]) -> Dict[str, Any]:
+    """Handle manage_subscriptions tool call."""
+    store = _get_subs()
+    action = args.get("action", "list")
+
+    if action == "add":
+        try:
+            entry = store.add(
+                args.get("name"),
+                accounts=args.get("accounts"),
+                keywords=args.get("keywords"),
+                days=args.get("days"),
+            )
+        except ValueError as e:
+            return {"error": str(e), "hint": "示例：action=add, name=AI日报, "
+                    "accounts=[机器之心], keywords=[大模型], days=7"}
+        return {
+            "subscription": entry,
+            "subscriptions": store.list(),
+            "total": store.count(),
+            "hint": "用 check_subscriptions(name=...) 一键查新",
+        }
+    if action == "remove":
+        removed = store.remove(args.get("name"))
+        result = {"removed": removed, "total": store.count()}
+        if not removed:
+            result["hint"] = f"订阅不存在: {args.get('name')}；用 action=list 查看全部"
+        return result
+    if action == "clear":
+        return {"removed": store.clear()}
+    return {"subscriptions": store.list(), "total": store.count()}
+
+
+def handle_check_subscriptions(args: Dict[str, Any]) -> Dict[str, Any]:
+    """Handle check_subscriptions tool call — re-run each recipe, keep only new."""
+    store = _get_subs()
+    name = args.get("name")
+    if name:
+        entry = store.get(name)
+        subs = [entry] if entry else []
+        if not subs:
+            return {
+                "error": f"订阅不存在: {name}",
+                "hint": "用 manage_subscriptions(action=list) 查看全部订阅",
+                "articles": [],
+            }
+    else:
+        subs = store.list()
+    if not subs:
+        return {
+            "error": "还没有任何订阅",
+            "hint": "先用 manage_subscriptions(action=add, ...) 创建订阅",
+            "articles": [],
+        }
+
+    try:
+        searcher = _get_searcher()
+    except ImportError as e:
+        return {"error": str(e), "hint": "pip install requests 后重试", "articles": []}
+
+    try:
+        fetcher = _get_fetcher()
+    except ImportError:
+        fetcher = None
+
+    state = _get_state()
+    max_pages = args.get("max_pages", 3)
+    fetch_content = args.get("fetch_content", False)
+
+    searcher.blocked_pages = 0
+    searcher.retries = 0
+    all_new: List[Dict[str, Any]] = []
+    reports: List[Dict[str, Any]] = []
+    blocked = False
+
+    for sub in subs:
+        articles: List[Dict[str, Any]] = []
+        try:
+            if sub.get("accounts"):
+                # Search each account once; subscription keywords are the
+                # second-pass filter, not extra search round trips.
+                for account in sub["accounts"]:
+                    articles.extend(
+                        searcher.search_account_articles(account, max_pages=max_pages)
+                    )
+            else:
+                for keyword in sub.get("keywords") or []:
+                    articles.extend(
+                        searcher.search_by_keyword(keyword, max_pages=max_pages)
+                    )
+        except SogouBlocked as e:
+            blocked = True
+            reports.append({
+                "name": sub.get("name"),
+                "error": str(e),
+                "hint": "搜狗要求验证码：降低 max_pages、增大限速间隔或配置代理",
+            })
+            break
+
+        searched_total = len(articles)
+
+        days = args.get("days") or sub.get("days", 7)
+        articles = filter_by_date(
+            articles, days=days, keep_undated=args.get("keep_undated", False)
+        )
+        if sub.get("keywords"):
+            articles = filter_by_keywords(
+                articles, sub["keywords"], match_all=args.get("match_all", False)
+            )
+        articles = deduplicate(articles)
+
+        new, known = state.filter_new(articles)
+
+        fetched = 0
+        if fetch_content and new and fetcher is not None:
+            raw_limit = args.get("fetch_limit")
+            cap = _auto_fetch_cap() if raw_limit is None else max(0, int(raw_limit))
+            to_fetch = new[:cap] if cap else new
+            enriched = _enrich(
+                fetcher, to_fetch, getattr(searcher, "session", None),
+                _optional_workers(args.get("concurrency")),
+            )
+            fetched = len(to_fetch)
+            new = enriched + new[len(to_fetch):]
+
+        if args.get("record_history", True) and new:
+            state.record(new)
+        indexed = 0
+        if args.get("index_new") and new:
+            try:
+                indexed = _get_index().index_articles(new).get("indexed", 0)
+            except RuntimeError as e:
+                logger.warning(f"订阅查新写入索引失败 [{sub.get('name')}]: {e}")
+        store.mark_checked(sub.get("name"), len(new))
+
+        reports.append({
+            "name": sub.get("name"),
+            "searched": searched_total,
+            "new_count": len(new),
+            "known_skipped": len(known),
+            "fetched_full_text": fetched,
+            "indexed": indexed,
+        })
+        all_new.extend(new)
+
+    result = {
+        "subscriptions": reports,
+        "articles": all_new,
+        "total": len(all_new),
+        "checked": len(reports),
+    }
+    if blocked:
+        result["warning"] = "搜索命中验证码，部分订阅未检查完；稍后重试或降低 max_pages"
+        result["blocked"] = True
+    if searcher.blocked:
+        result.setdefault("warning", f"搜索过程命中 {searcher.blocked_pages} 次验证/限流页，结果可能不完整")
+    return result
+
+
+def _index_overview() -> Dict[str, Any]:
+    """Index stats for self-check; a broken/missing FTS5 must not kill the report."""
+    try:
+        return _get_index().stats()
+    except (RuntimeError, OSError) as e:
+        return {"error": str(e), "fts5_available": False}
+
+
 def handle_skill_stats(args: Dict[str, Any]) -> Dict[str, Any]:
     """Handle get_skill_stats tool call — environment self-check."""
     cfg = _get_config()
@@ -1351,6 +1904,11 @@ def handle_skill_stats(args: Dict[str, Any]) -> Dict[str, Any]:
         "concurrency": _concurrency_config(cfg),
         "cache": cache_status,
         "history": _get_state().stats(),
+        "index": _index_overview(),
+        "subscriptions": {
+            "count": _get_subs().count(),
+            "names": [s["name"] for s in _get_subs().list()[:10]],
+        },
         "checked_at": datetime.now().isoformat(),
     }
     if cache_error:
@@ -1359,9 +1917,118 @@ def handle_skill_stats(args: Dict[str, Any]) -> Dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Tool dispatch
+# v1.7 offline loop: index → export / catalog / selective maintenance
 # ---------------------------------------------------------------------------
 
+def handle_export_indexed_articles(args: Dict[str, Any]) -> Dict[str, Any]:
+    """Rebuild full articles from FTS5 index and export in one offline step."""
+    try:
+        index = _get_index()
+    except RuntimeError as e:
+        return {"error": str(e)}
+    query = str(args.get("query") or "")
+    articles = index.fetch_articles(
+        query=query,
+        account=args.get("account"),
+        start_date=args.get("start_date"),
+        end_date=args.get("end_date"),
+        days=args.get("days"),
+        limit=args.get("limit", 50),
+        offset=args.get("offset", 0),
+        match_any=args.get("match_any", False),
+        sort_by=args.get("sort_by", "relevance"),
+    )
+    if not articles:
+        return {
+            "error": "本地全文索引中没有匹配文章",
+            "query": query,
+            "hint": "先用 index_articles 或 batch_scrape(auto_index=true) 入库",
+        }
+
+    fmt = str(args.get("format") or "rag").strip().lower()
+    cfg = _get_config()
+    out_dir = args.get("output_dir")
+    filename = args.get("filename")
+    if fmt == "rag":
+        exported = RagExporter(output_dir=out_dir, config=cfg).export(
+            articles, filename=filename,
+            chunk_size=args.get("chunk_size"), overlap=args.get("overlap"),
+        )
+    elif fmt == "epub":
+        exported = EpubExporter(output_dir=out_dir, config=cfg).export(
+            articles, filename=filename,
+            book_title=args.get("book_title"), book_author=args.get("book_author"),
+        )
+    elif fmt == "markdown":
+        exported = MarkdownExporter(output_dir=out_dir).export(
+            articles, folder=filename or "wechat_indexed"
+        )
+    elif fmt == "zip":
+        zip_path = ZipExporter(output_dir=out_dir, config=cfg).export(
+            articles, filename=filename
+        )
+        exported = {"zip_path": zip_path}
+    elif fmt == "csv":
+        exported = CatalogExporter(output_dir=out_dir, config=cfg).export(
+            articles, formats=["csv"], filename=filename
+        )
+    else:
+        return {"error": f"不支持的导出格式: {fmt}（可选 rag/epub/markdown/zip/csv）"}
+    return {"format": fmt, "query": query, "matched": len(articles), **exported}
+
+
+def handle_export_catalog(args: Dict[str, Any]) -> Dict[str, Any]:
+    """Export a CSV ledger and/or RSS 2.0 feed from articles, index or history."""
+    articles = list(args.get("articles") or [])
+    limit = max(1, min(int(args.get("history_limit", 200) or 200), 1000))
+    if args.get("from_history"):
+        for row in _get_state().history(limit=limit):
+            articles.append({
+                "title": row.get("title", ""),
+                "link": row.get("link", ""),
+                "account": row.get("account", ""),
+                "pub_date": row.get("pub_date"),
+            })
+    if args.get("from_index"):
+        try:
+            articles.extend(_get_index().fetch_articles(limit=limit, sort_by="date_desc"))
+        except RuntimeError as e:
+            return {"error": str(e)}
+    if not articles:
+        return {
+            "error": "没有文章可导出（传 articles、from_index=true 或 from_history=true）",
+            "articles": [],
+        }
+    exporter = CatalogExporter(output_dir=args.get("output_dir"), config=_get_config())
+    return exporter.export(
+        articles,
+        formats=args.get("formats", "both"),
+        filename=args.get("filename"),
+        title=args.get("title"),
+        link=args.get("link"),
+        description=args.get("description"),
+    )
+
+
+def handle_delete_indexed(args: Dict[str, Any]) -> Dict[str, Any]:
+    """Handle delete_indexed_articles tool call."""
+    urls = args.get("urls")
+    if isinstance(urls, str):
+        urls = [urls]
+    try:
+        return _get_index().prune(
+            urls=urls,
+            account=args.get("account"),
+            before_date=args.get("before_date"),
+            dry_run=args.get("dry_run", False),
+        )
+    except RuntimeError as e:
+        return {"error": str(e)}
+
+
+# ---------------------------------------------------------------------------
+# Tool dispatch
+# ---------------------------------------------------------------------------
 TOOL_HANDLERS = {
     "search_wechat_articles": handle_search,
     "fetch_wechat_article": handle_fetch,
@@ -1383,7 +2050,18 @@ TOOL_HANDLERS = {
     "clear_article_cache": handle_clear_cache,
     "get_scrape_history": handle_history,
     "filter_new_articles": handle_filter_new,
+    "index_articles": handle_index_articles,
+    "search_indexed_articles": handle_search_index,
+    "get_index_status": handle_index_status,
+    "clear_article_index": handle_clear_index,
+    "export_rag_corpus": handle_export_rag,
+    "export_articles_epub": handle_export_epub,
+    "manage_subscriptions": handle_manage_subscriptions,
+    "check_subscriptions": handle_check_subscriptions,
     "get_skill_stats": handle_skill_stats,
+    "export_indexed_articles": handle_export_indexed_articles,
+    "export_articles_catalog": handle_export_catalog,
+    "delete_indexed_articles": handle_delete_indexed,
 }
 
 

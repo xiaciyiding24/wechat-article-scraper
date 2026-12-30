@@ -1978,9 +1978,10 @@ class TestPackageConsistency:
             dirs[:] = [d for d in dirs if d not in {"__pycache__", ".pytest_cache", ".git"}]
             for f in files:
                 full = os.path.join(dirpath, f)
-                if os.path.relpath(full, root).replace(os.sep, "/") == "assets/cover.png":
-                    continue
-                if f.endswith((".zip", ".db", ".sqlite", ".png", ".jpg", ".jpeg", ".gif")):
+                if os.path.splitext(f)[1].lower() in {
+                        ".zip", ".db", ".sqlite", ".sqlite3", ".png", ".jpg",
+                        ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".pdf",
+                        ".docx", ".xlsx", ".pptx"}:
                     bad.append(full)
         assert not bad, f"技能包内有二进制素材，上传会被拒绝: {bad}"
 

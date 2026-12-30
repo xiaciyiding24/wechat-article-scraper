@@ -1,4 +1,4 @@
-# 故障排查与边界（v1.5.0）
+# 故障排查与边界（v1.7.0）
 
 > 供 AI 在执行技能时按需读取；所有诊断信息均来自工具返回值，不猜测服务端状态。
 
@@ -41,6 +41,19 @@
 - IMA/Dify 密钥优先读 `WECHAT_SCRAPER_IMA_API_KEY` / `WECHAT_SCRAPER_DIFY_API_KEY`；
   未配置时本地降级为 Markdown/Text，不会拼出 `Bearer None`。`get_skill_stats` 只回报
   是否配置与来源，不回显密钥。
+
+## 本地索引与离线导出（v1.7）
+- 索引库是 SQLite 二进制，默认落系统临时目录（不进技能包）；用 `WECHAT_SCRAPER_INDEX_PATH`
+  固定位置，或 `WECHAT_SCRAPER_DATA_DIR` 一并迁移缓存/历史/订阅/索引。
+- 检索结果里 `total` 是本次返回条数，`matched_total` 是满足条件的总命中数；分页用 `offset`，
+  排序用 `sort_by`（relevance/date_desc/date_asc/title）。`get_index_status().facets` 可看
+  公众号/年份分布与全文覆盖（full_text_count / title_only_count）。
+- 搜索不到刚采集的文章：确认 `index_articles` 已执行，或 `batch_scrape` 传了 `auto_index=true`、
+  `check_subscriptions` 传了 `index_new=true`；重复索引同一链接会刷新标题与正文，不会重复入库。
+- 想从索引直接导出：用 `export_indexed_articles`（RAG/EPUB/Markdown/ZIP/CSV）；仅导出元数据
+  台账或订阅源用 `export_articles_catalog`（CSV 带 UTF-8 BOM + RSS 2.0）。
+- 清理索引条目先用 `delete_indexed_articles(dry_run=true)` 预览命中，再去掉 `dry_run` 删除；
+  它不影响抓取缓存与爬取历史，重建索引可 `clear_article_index` 后重新 `index_articles`。
 
 ## 上传被拒
 - 执行 `python clean.py --check` 查看违规项，`python clean.py` 清理，`python clean.py --zip` 打包。

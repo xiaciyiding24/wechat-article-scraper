@@ -2,9 +2,9 @@
   "ownerId": "local",
   "publishedAt": null,
   "slug": "wechat-article-scraper",
-  "version": "1.5.0",
+  "version": "1.7.0",
   "name": "wechat-article-scraper",
-  "description": "微信公众号图文爬取与多平台知识库导出；多线程并发爬取版",
-  "updatedAt": "2026-12-21",
-  "testCount": 438
+  "description": "微信公众号图文爬取、本地全文检索与多平台知识库导出；并发爬取+FTS5检索增强+离线检索导出闭环+CSV/RSS台账+RAG语料+EPUB+订阅查新",
+  "updatedAt": "2026-12-30",
+  "testCount": 571
 }

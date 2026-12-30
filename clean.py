@@ -26,11 +26,36 @@ DIRS_TO_REMOVE = [
     "output",
 ]
 
-ARTIFACT_SUFFIXES = (".pyc", ".pyo", ".zip", ".db", ".sqlite", ".sqlite3", ".log")
+# Any binary file is rejected by SkillHub; keep this list in sync with
+# scripts/check_workbuddy.py::BINARY_SUFFIXES so packaging never ships one.
+ARTIFACT_SUFFIXES = (
+    ".pyc", ".pyo", ".zip", ".db", ".sqlite", ".sqlite3", ".log",
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".tif", ".tiff",
+    ".pdf", ".docx", ".xlsx", ".pptx", ".mp3", ".mp4", ".wav", ".avi",
+    ".woff", ".woff2", ".ttf", ".otf", ".exe", ".dll", ".so", ".dylib",
+    ".bin", ".dat", ".jar", ".whl",
+)
+
+# SkillHub also rejects dotfiles/metadata such as .gitignore; keep in sync
+# with scripts/check_workbuddy.py::DISALLOWED_NAMES.
+DISALLOWED_NAMES = {
+    ".gitignore", ".gitattributes", ".gitmodules", ".env", ".DS_Store",
+    ".editorconfig", ".npmignore", ".dockerignore",
+    "LICENSE", "LICENCE", "NOTICE", "AUTHORS", "CHANGELOG",
+    "CONTRIBUTING", "Makefile",
+}
 
 LOCAL_DATA_FILES = ["data/scrape_history.json"]
 
 _SKIP_DIRS = {".git", "node_modules"}
+
+
+def _is_disallowed(name: str) -> bool:
+    # SkillHub also rejects extensionless root metadata ("LICENSE", "NOTICE"),
+    # so those are caught even when not spelled out in DISALLOWED_NAMES.
+    return (name in DISALLOWED_NAMES
+            or name.lower().endswith(ARTIFACT_SUFFIXES)
+            or ("." not in name and not name.startswith(".")))
 
 
 def _rel(path: str) -> str:
@@ -71,7 +96,7 @@ def _find_artifacts(include_local_data: bool = False):
         for f in files:
             path = os.path.join(root, f)
             rel = _rel(path)
-            if f.endswith(ARTIFACT_SUFFIXES):
+            if _is_disallowed(f):
                 bad_files.append(path)
             elif include_local_data and _is_local_data(rel):
                 bad_files.append(path)
@@ -122,18 +147,18 @@ def build_zip(dest_dir: str = None) -> str:
             for f in sorted(files):
                 path = os.path.join(root, f)
                 rel = _rel(path)
-                if f.endswith(ARTIFACT_SUFFIXES) or _is_local_data(rel):
+                if _is_disallowed(f) or _is_local_data(rel):
                     continue
                 zf.write(path, f"{PACKAGE_NAME}/{rel}")
 
-    # 归档里混进一个 .pyc 就会让整个上传被拒；上传前先在本地把这条拒掉。
+    # 归档里混进 .pyc / .gitignore 就会让整个上传被拒；上传前先在本地把这条拒掉。
     names = zipfile.ZipFile(target).namelist()
     offending = [n for n in names
-                 if os.path.basename(n).endswith(ARTIFACT_SUFFIXES)
+                 if _is_disallowed(os.path.basename(n))
                  or _is_local_data(n.split("/", 1)[1])]
     if offending:
         os.remove(target)
-        raise SystemExit(f"打包失败，归档内含二进制/本地数据: {offending[:5]}")
+        raise SystemExit(f"打包失败，归档内含二进制/禁止文件/本地数据: {offending[:5]}")
     return target
 
 

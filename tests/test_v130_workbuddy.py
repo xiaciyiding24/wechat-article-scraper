@@ -73,8 +73,12 @@ class TestDriftDetection(unittest.TestCase):
 
     def test_tool_count_drift_detected(self):
         p = self.base / "SKILL.md"
-        p.write_text(re.sub(r"21(\s*个?\s*工具)", r"20\1",
-                            p.read_text(encoding="utf-8")), encoding="utf-8")
+        text = p.read_text(encoding="utf-8")
+        # 跟随文档当前的声明数字注入 +1 漂移，版本升级后此测试无需再改
+        m = re.search(r"(\d+)(\s*个?\s*工具)", text)
+        p.write_text(
+            text[:m.start()] + str(int(m.group(1)) + 1) + m.group(2) + text[m.end():],
+            encoding="utf-8")
         self.assertTrue(failing(WB.check(self.base), "MCP 工具数声明一致"))
 
     def test_binary_drift_detected(self):

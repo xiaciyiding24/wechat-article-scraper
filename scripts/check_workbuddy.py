@@ -28,8 +28,15 @@ REQUIRED_FIELDS = ("name", "display_name", "display_name_en", "description",
                    "description_zh", "description_en", "version", "author")
 RECOMMENDED_FIELDS = ("allowed-tools", "examples_zh", "examples_en")
 BINARY_SUFFIXES = {".pyc", ".pyo", ".zip", ".db", ".sqlite", ".sqlite3",
-                   ".log", ".png", ".jpg", ".jpeg", ".gif", ".pdf",
-                   ".docx", ".xlsx", ".pptx"}
+                   ".log", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp",
+                   ".ico", ".tif", ".tiff", ".pdf", ".docx", ".xlsx", ".pptx",
+                   ".mp3", ".mp4", ".wav", ".avi", ".woff", ".woff2",
+                   ".ttf", ".otf", ".exe", ".dll", ".so", ".dylib",
+                   ".bin", ".dat", ".jar", ".whl"}
+DISALLOWED_NAMES = {".gitignore", ".gitattributes", ".gitmodules", ".env",
+                    ".DS_Store", ".editorconfig", ".npmignore", ".dockerignore",
+                    "LICENSE", "LICENCE", "NOTICE", "AUTHORS", "CHANGELOG",
+                    "CONTRIBUTING", "Makefile"}
 
 
 def _read(rel: str, base: Path = ROOT) -> str:
@@ -157,9 +164,9 @@ def check(base: Optional[Path] = None) -> Dict[str, Any]:
         rel = p.relative_to(root).as_posix()
         if ".git" in rel_parts:
             continue
-        if rel in ("assets/cover.png", "LICENSE"):
-            continue
-        if p.suffix.lower() in BINARY_SUFFIXES and not (
+        if p.name in DISALLOWED_NAMES:
+            bad.append(str(p.relative_to(root)) + "（禁止上传的元数据文件）")
+        elif p.suffix.lower() in BINARY_SUFFIXES and not (
                 p.suffix.lower() in {".pyc", ".pyo"} and in_pytest):
             bad.append(str(p.relative_to(root)))
         elif not p.suffix and not p.name.startswith("."):
