@@ -20,7 +20,7 @@ import check_workbuddy as WB  # noqa: E402
 def fixture_root(tmp: Path) -> Path:
     base = tmp / "skill"
     shutil.copytree(ROOT, base, ignore=shutil.ignore_patterns(
-        "__pycache__", ".pytest_cache", "*.pyc", "*.pyo", "*.zip"))
+        "__pycache__", ".pytest_cache", "*.pyc", "*.pyo", "*.zip", ".git"))
     return base
 
 

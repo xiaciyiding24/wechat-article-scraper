@@ -34,7 +34,7 @@ from core.dedup import Deduplicator
 from core.state_store import StateStore
 from core.subscriptions import SubscriptionStore
 from core.search_index import SearchIndex
-from core.summarizer import build_digest, summarize_article, article_stats
+from core.summarizer import build_digest
 from core.image_downloader import ImageDownloader
 from core.article_parser import parse_article_html, extract_article_meta_from_html
 from scrapers.sogou_search import SogouWeChatSearcher, SogouBlocked

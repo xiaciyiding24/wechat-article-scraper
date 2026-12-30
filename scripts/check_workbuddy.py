@@ -37,6 +37,12 @@ DISALLOWED_NAMES = {".gitignore", ".gitattributes", ".gitmodules", ".env",
                     ".DS_Store", ".editorconfig", ".npmignore", ".dockerignore",
                     "LICENSE", "LICENCE", "NOTICE", "AUTHORS", "CHANGELOG",
                     "CONTRIBUTING", "Makefile"}
+REPO_IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
+
+
+def _is_git_checkout(root: Path) -> bool:
+    git = root / ".git"
+    return git.is_dir() and (git / "HEAD").is_file()
 
 
 def _read(rel: str, base: Path = ROOT) -> str:
@@ -164,6 +170,12 @@ def check(base: Optional[Path] = None) -> Dict[str, Any]:
         rel = p.relative_to(root).as_posix()
         if ".git" in rel_parts:
             continue
+        if _is_git_checkout(root):
+            if len(rel_parts) == 1 and p.name in DISALLOWED_NAMES:
+                continue  # GitHub 仓库根级元数据，不进技能包
+            if (len(rel_parts) == 2 and rel_parts[0] == "assets"
+                    and p.suffix.lower() in REPO_IMAGE_SUFFIXES):
+                continue  # README 配图，不进技能包
         if p.name in DISALLOWED_NAMES:
             bad.append(str(p.relative_to(root)) + "（禁止上传的元数据文件）")
         elif p.suffix.lower() in BINARY_SUFFIXES and not (

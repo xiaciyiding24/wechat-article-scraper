@@ -451,8 +451,11 @@ class TestBinaryFreePackage:
         for dirpath, dirs, files in __import__("os").walk(ROOT):
             dirs[:] = [d for d in dirs if d not in {"__pycache__", ".pytest_cache", ".git"}]
             for f in files:
+                p = Path(dirpath) / f
+                if clean._is_repo_only(p.relative_to(ROOT).as_posix()):
+                    continue
                 if f.lower().endswith(clean.ARTIFACT_SUFFIXES):
-                    bad.append(str(Path(dirpath) / f))
+                    bad.append(str(p))
         assert not bad, f"技能包内禁止二进制文件: {bad}"
 
     def test_clean_and_zip_reject_png(self, tmp_path, monkeypatch):
@@ -461,7 +464,7 @@ class TestBinaryFreePackage:
 
         fake = tmp_path / "skill"
         shutil.copytree(ROOT, fake, ignore=shutil.ignore_patterns(
-            "__pycache__", ".pytest_cache", "*.pyc", "*.zip"))
+            "__pycache__", ".pytest_cache", "*.pyc", "*.zip", ".git"))
         assets = fake / "assets"
         assets.mkdir(exist_ok=True)
         (assets / "cover.png").write_bytes(b"\x89PNG\r\n\x1a\n")
@@ -479,11 +482,15 @@ class TestBinaryFreePackage:
         sys.path.insert(0, str(ROOT / "scripts"))
         import check_workbuddy as wb
 
-        bad = [str(Path(dirpath) / f)
-               for dirpath, dirs, files in __import__("os").walk(ROOT)
-               if not (set(dirs) & {"__pycache__", ".pytest_cache", ".git"})
-               for f in files
-               if f in clean.DISALLOWED_NAMES or f in wb.DISALLOWED_NAMES]
+        bad = []
+        for dirpath, dirs, files in __import__("os").walk(ROOT):
+            dirs[:] = [d for d in dirs if d not in {"__pycache__", ".pytest_cache", ".git"}]
+            for f in files:
+                p = Path(dirpath) / f
+                if clean._is_repo_only(p.relative_to(ROOT).as_posix()):
+                    continue
+                if f in clean.DISALLOWED_NAMES or f in wb.DISALLOWED_NAMES:
+                    bad.append(str(p))
         assert not bad, f"技能包内含禁止上传的元数据文件: {bad}"
 
     def test_clean_and_zip_reject_gitignore(self, tmp_path, monkeypatch):
@@ -492,7 +499,7 @@ class TestBinaryFreePackage:
 
         fake = tmp_path / "skill"
         shutil.copytree(ROOT, fake, ignore=shutil.ignore_patterns(
-            "__pycache__", ".pytest_cache", "*.pyc", "*.zip"))
+            "__pycache__", ".pytest_cache", "*.pyc", "*.zip", ".git"))
         (fake / ".gitignore").write_text("*.pyc\n", encoding="utf-8")
         monkeypatch.setattr(clean, "PROJECT_ROOT", str(fake))
         monkeypatch.setattr(clean, "PACKAGE_NAME", "skill")
@@ -503,13 +510,17 @@ class TestBinaryFreePackage:
             assert "skill/SKILL.md" in zf.namelist()
 
     def test_no_extensionless_metadata_in_shipped_tree(self):
-        bad = [str(Path(dirpath) / f)
-               for dirpath, dirs, files in __import__("os").walk(ROOT)
-               if not (set(dirs) & {"__pycache__", ".pytest_cache", ".git"})
-               for f in files
-               if "." not in f and not f.startswith(".")]
+        import clean
+        bad = []
+        for dirpath, dirs, files in __import__("os").walk(ROOT):
+            dirs[:] = [d for d in dirs if d not in {"__pycache__", ".pytest_cache", ".git"}]
+            for f in files:
+                p = Path(dirpath) / f
+                if clean._is_repo_only(p.relative_to(ROOT).as_posix()):
+                    continue
+                if "." not in f and not f.startswith("."):
+                    bad.append(str(p))
         assert not bad, f"技能包内含无扩展名文件（上传被拒）: {bad}"
-        assert not (ROOT / "LICENSE").exists()
 
     def test_clean_and_zip_reject_license(self, tmp_path, monkeypatch):
         import shutil
@@ -517,7 +528,7 @@ class TestBinaryFreePackage:
 
         fake = tmp_path / "skill"
         shutil.copytree(ROOT, fake, ignore=shutil.ignore_patterns(
-            "__pycache__", ".pytest_cache", "*.pyc", "*.zip"))
+            "__pycache__", ".pytest_cache", "*.pyc", "*.zip", ".git"))
         (fake / "LICENSE").write_text("MIT License\n", encoding="utf-8")
         monkeypatch.setattr(clean, "PROJECT_ROOT", str(fake))
         monkeypatch.setattr(clean, "PACKAGE_NAME", "skill")
@@ -526,6 +537,3 @@ class TestBinaryFreePackage:
         with __import__("zipfile").ZipFile(archive) as zf:
             assert not [n for n in zf.namelist() if n.endswith("/LICENSE")]
             assert "skill/SKILL.md" in zf.namelist()
-
-
-

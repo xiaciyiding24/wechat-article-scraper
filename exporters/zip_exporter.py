@@ -3,7 +3,6 @@
 import html as html_module
 import json
 import re
-import time
 import zipfile
 from datetime import datetime
 from pathlib import Path
@@ -11,10 +10,7 @@ from typing import Any, Dict, List, Optional
 
 import sys, os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from core.utils import (
-    sanitize_filename, ensure_dir, get_logger, file_size_str, resolve_export_dir,
-    images_missing_from_markdown,
-)
+from core.utils import sanitize_filename, get_logger, file_size_str, resolve_export_dir, images_missing_from_markdown
 
 
 logger = get_logger("zip-exporter")

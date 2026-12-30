@@ -1975,7 +1975,8 @@ class TestPackageConsistency:
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         bad = []
         for dirpath, dirs, files in os.walk(root):
-            dirs[:] = [d for d in dirs if d not in {"__pycache__", ".pytest_cache", ".git"}]
+            # assets/ 是 GitHub 仓库的封面图，打包脚本会排除，不属于技能包产物
+            dirs[:] = [d for d in dirs if d not in {"__pycache__", ".pytest_cache", ".git", "assets"}]
             for f in files:
                 full = os.path.join(dirpath, f)
                 if os.path.splitext(f)[1].lower() in {

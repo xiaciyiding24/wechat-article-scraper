@@ -49,6 +49,29 @@ LOCAL_DATA_FILES = ["data/scrape_history.json"]
 
 _SKIP_DIRS = {".git", "node_modules"}
 
+# GitHub 仓库根级元数据：git 检出模式下保留，不参与上传体检，也不随 zip 打包。
+REPO_METADATA_NAMES = {
+    ".gitignore", ".gitattributes", ".gitmodules", "LICENSE", "LICENCE",
+    "NOTICE", "AUTHORS", "CHANGELOG", "CONTRIBUTING", "Makefile",
+}
+REPO_ASSET_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".gif")
+
+
+def _is_git_checkout() -> bool:
+    git = os.path.join(PROJECT_ROOT, ".git")
+    return os.path.isdir(git) and os.path.isfile(os.path.join(git, "HEAD"))
+
+
+def _is_repo_only(rel: str) -> bool:
+    """仅 git 检出里的仓库元数据与 README 配图：不属于技能包。"""
+    if not _is_git_checkout():
+        return False
+    if "/" not in rel and rel in REPO_METADATA_NAMES:
+        return True
+    parts = rel.split("/")
+    return (len(parts) == 2 and parts[0] == "assets"
+            and parts[1].lower().endswith(REPO_ASSET_SUFFIXES))
+
 
 def _is_disallowed(name: str) -> bool:
     # SkillHub also rejects extensionless root metadata ("LICENSE", "NOTICE"),
@@ -96,6 +119,8 @@ def _find_artifacts(include_local_data: bool = False):
         for f in files:
             path = os.path.join(root, f)
             rel = _rel(path)
+            if _is_repo_only(rel):
+                continue
             if _is_disallowed(f):
                 bad_files.append(path)
             elif include_local_data and _is_local_data(rel):

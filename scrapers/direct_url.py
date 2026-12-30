@@ -1,7 +1,6 @@
 """Direct URL scraper: process user-provided WeChat article URLs."""
 
 import inspect
-import re
 from typing import Any, Dict, List, Optional
 
 import sys, os

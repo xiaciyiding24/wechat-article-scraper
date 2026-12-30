@@ -13,7 +13,7 @@ import uuid
 import zipfile
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict
 
 from core.utils import (
     sanitize_filename, ensure_dir, join_within, get_logger, resolve_export_dir,
